@@ -1,0 +1,94 @@
+#!/bin/sh
+# The official entrypoint SOURCES executable *.envsh files. A *.sh child cannot
+# export these values to the following 20-envsubst-on-templates.sh hook.
+set -eu
+
+if [ -z "${BACKEND_ORIGIN:-}" ] || ! printf '%s\n' "$BACKEND_ORIGIN" | awk '
+  /^https:\/\/[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$/ { valid = 1 }
+  END { exit !(valid && NR == 1) }
+'; then
+  echo "BACKEND_ORIGIN must be an HTTPS origin with no path, credentials, query, or trailing slash." >&2
+  exit 1
+fi
+
+# ACA supplies DNS via resolv.conf. Never assume Docker's 127.0.0.11 resolver.
+NGINX_RESOLVER="$(awk '
+  $1 == "nameserver" {
+    if ($2 ~ /:/) printf "[%s] ", $2;
+    else printf "%s ", $2;
+  }
+' /etc/resolv.conf)"
+NGINX_RESOLVER="${NGINX_RESOLVER% }"
+if [ -z "$NGINX_RESOLVER" ]; then
+  echo "No DNS nameserver found in /etc/resolv.conf." >&2
+  exit 1
+fi
+
+# Keep the envsubst name distinct from Nginx's $BACKEND_ORIGIN variable.
+NGINX_BACKEND_ORIGIN="$BACKEND_ORIGIN"
+# Use the configured DNS host for TLS SNI, certificate identity and ingress routing.
+# Strip the scheme and optional port, never substitute the resolved ingress IP.
+NGINX_BACKEND_HOST="${BACKEND_ORIGIN#https://}"
+NGINX_BACKEND_HOST="${NGINX_BACKEND_HOST%%:*}"
+export NGINX_BACKEND_ORIGIN NGINX_BACKEND_HOST NGINX_RESOLVER
+
+auth_cr="$(printf '\r')"
+case "${FRONTEND_BASIC_AUTH_SECRET:-}" in
+  *"$auth_cr"*)
+    echo "FRONTEND_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
+    exit 1
+    ;;
+esac
+unset auth_cr
+
+if ! printf '%s\n' "${FRONTEND_BASIC_AUTH_SECRET:-}" | awk -F: '
+  NR == 1 && NF == 2 && length($1) >= 1 && length($1) <= 64 &&
+  $1 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && length($2) == 60 &&
+  ($2 ~ /^\$2[by]\$12\$/) && substr($2, 8) ~ /^[.\/A-Za-z0-9]+$/ { valid = 1 }
+  END { exit !(valid && NR == 1) }
+'; then
+  echo "FRONTEND_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
+  exit 1
+fi
+
+umask 077
+auth_directory=/tmp/nginx-auth
+if [ -L "$auth_directory" ]; then
+  echo "Authentication directory must not be a symbolic link." >&2
+  exit 1
+fi
+mkdir -p "$auth_directory"
+chmod 700 "$auth_directory"
+auth_temporary="$(mktemp "$auth_directory/users.XXXXXX")"
+printf '%s\n' "$FRONTEND_BASIC_AUTH_SECRET" > "$auth_temporary"
+chmod 600 "$auth_temporary"
+mv -f "$auth_temporary" "$auth_directory/users"
+
+diagnostics_secret="${DIAGNOSTICS_BASIC_AUTH_SECRET:-}"
+if [ "${DIAGNOSTICS_ENABLED:-false}" = "true" ]; then
+  if ! printf '%s\n' "$diagnostics_secret" | awk -F: '
+    NR == 1 && NF == 2 && length($1) >= 1 && length($1) <= 64 &&
+    $1 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && length($2) == 60 &&
+    ($2 ~ /^\$2[by]\$12\$/) && substr($2, 8) ~ /^[.\/A-Za-z0-9]+$/ { valid = 1 }
+    END { exit !(valid && NR == 1) }
+  '; then
+    echo "DIAGNOSTICS_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
+    exit 1
+  fi
+  if [ "${diagnostics_secret%%:*}" = "${FRONTEND_BASIC_AUTH_SECRET%%:*}" ]; then
+    echo "Diagnostics and application usernames must be different." >&2
+    exit 1
+  fi
+else
+  diagnostics_secret=""
+fi
+auth_temporary="$(mktemp "$auth_directory/diagnostics.XXXXXX")"
+if [ -n "$diagnostics_secret" ]; then printf '%s\n' "$diagnostics_secret" > "$auth_temporary"; fi
+chmod 600 "$auth_temporary"
+mv -f "$auth_temporary" "$auth_directory/diagnostics"
+auth_temporary="$(mktemp "$auth_directory/assets.XXXXXX")"
+printf '%s\n' "$FRONTEND_BASIC_AUTH_SECRET" > "$auth_temporary"
+if [ -n "$diagnostics_secret" ]; then printf '%s\n' "$diagnostics_secret" >> "$auth_temporary"; fi
+chmod 600 "$auth_temporary"
+mv -f "$auth_temporary" "$auth_directory/assets"
+unset FRONTEND_BASIC_AUTH_SECRET DIAGNOSTICS_BASIC_AUTH_SECRET diagnostics_secret auth_temporary auth_directory

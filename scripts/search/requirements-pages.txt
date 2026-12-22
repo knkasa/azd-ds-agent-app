@@ -1,0 +1,2 @@
+-r ../requirements-deployment.txt
+pypdf==6.21.4

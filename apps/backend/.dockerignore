@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!src/
+!src/**
+src/**/__pycache__/
+src/**/*.pyc
+src/README.md

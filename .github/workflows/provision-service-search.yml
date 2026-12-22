@@ -1,0 +1,88 @@
+name: Provision Benefit Search preview (new environment)
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource_group:
+        description: NEW resource group name (existing groups are rejected)
+        required: true
+        type: string
+      location:
+        description: Azure public-cloud region, for example japaneast
+        required: true
+        type: string
+      name_prefix:
+        description: Resource name prefix (2-18 lowercase letters, digits or hyphens)
+        required: true
+        type: string
+      confirm_creation:
+        description: I approve creating billed Azure resources in this new resource group
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-rag-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PREVIEW_RESOURCE_GROUP: ${{ inputs.resource_group }}
+      PREVIEW_LOCATION: ${{ inputs.location }}
+      PREVIEW_PREFIX: ${{ inputs.name_prefix }}
+      PREVIEW_CONFIRM_CREATION: ${{ inputs.confirm_creation }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_CORE_OUTPUT: none
+      AZURE_CORE_COLLECT_TELEMETRY: 'false'
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
+    steps:
+      - name: Checkout selected revision
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Validate consent, inputs and hashed credentials before login
+        env:
+          FRONTEND_BASIC_AUTH_SECRET: ${{ secrets.FRONTEND_AUTH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PREVIEW_CONFIRM_CREATION -cne 'true') { throw 'Resource creation and billing must be explicitly approved.' }
+          . .\scripts\common.ps1
+          Assert-FrontendBasicAuthSecret $env:FRONTEND_BASIC_AUTH_SECRET
+          .\scripts\provision-service-search.ps1 -SubscriptionId $env:AZURE_SUBSCRIPTION_ID `
+            -ResourceGroupName $env:PREVIEW_RESOURCE_GROUP -Location $env:PREVIEW_LOCATION `
+            -NamePrefix $env:PREVIEW_PREFIX -ImageTag "p${env:GITHUB_RUN_ID}a${env:GITHUB_RUN_ATTEMPT}"
+      - name: Prepare isolated Azure CLI OIDC and infrastructure tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:AZURE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'service-search-provision-cli'
+          "AZURE_CONFIG_DIR=$env:AZURE_CONFIG_DIR" >> $env:GITHUB_ENV
+          $env:RAG_AZURE_CLI_OIDC_REFRESH = 'true'
+          "RAG_AZURE_CLI_OIDC_REFRESH=true" >> $env:GITHUB_ENV
+          . .\scripts\common.ps1
+          Update-AzureCliGitHubOidcLogin -Force
+          $null = Invoke-Native -Command az -Arguments @('extension', 'add', '--name', 'containerapp', '--upgrade',
+            '--only-show-errors', '--output', 'none') -Operation 'Prepare Container Apps CLI'
+          $null = Invoke-Native -Command az -Arguments @('bicep', 'install', '--version', 'v0.47.16',
+            '--only-show-errors', '--output', 'none') -Operation 'Prepare pinned Bicep compiler'
+          $compiler = Join-Path $env:AZURE_CONFIG_DIR 'bin\bicep.exe'
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Bicep compiler was not installed.' }
+          "AZD_BICEP_TOOL_PATH=$compiler" >> $env:GITHUB_ENV
+      - name: Provision preview foundation, build images and create authenticated apps
+        env:
+          FRONTEND_BASIC_AUTH_SECRET: ${{ secrets.FRONTEND_AUTH }}
+        run: |
+          .\scripts\provision-service-search.ps1 -SubscriptionId $env:AZURE_SUBSCRIPTION_ID `
+            -ResourceGroupName $env:PREVIEW_RESOURCE_GROUP -Location $env:PREVIEW_LOCATION `
+            -NamePrefix $env:PREVIEW_PREFIX -ImageTag "p${env:GITHUB_RUN_ID}a${env:GITHUB_RUN_ATTEMPT}" -Apply

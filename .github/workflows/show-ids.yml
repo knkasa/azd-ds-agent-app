@@ -1,0 +1,19 @@
+name: Show repository IDs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  show-ids:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print IDs
+        run: |
+          echo "Organization: ${{ github.repository_owner }}"
+          echo "Org ID:       ${{ github.repository_owner_id }}"
+          echo "Repository:   ${{ github.event.repository.name }}"
+          echo "Repo ID:      ${{ github.repository_id }}"
+          echo "Subject:      repo:${{ github.repository_owner }}@${{ github.repository_owner_id }}/${{ github.event.repository.name }}@${{ github.repository_id }}:ref:refs/heads/main"

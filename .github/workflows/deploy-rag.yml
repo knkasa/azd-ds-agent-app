@@ -1,0 +1,359 @@
+name: Deploy Benefit Search
+
+on:
+  workflow_dispatch:
+    inputs:
+      resolved_config_run_id:
+        description: 'Previous workflow run ID to retry with its saved resolved configuration (blank for a new deployment).'
+        required: false
+        type: string
+        default: ''
+      resolved_config_run_attempt:
+        description: 'Previous run attempt that uploaded the resolved configuration artifact.'
+        required: false
+        type: string
+        default: '1'
+
+permissions:
+  actions: read # Download a resolved configuration from a prior run in this repository.
+  contents: read
+  id-token: write
+
+# Do not cancel a partially completed Azure deployment when another run is queued.
+concurrency:
+  group: deploy-rag-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Benefit Search
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      AZURE_CORE_OUTPUT: none
+      AZURE_CORE_COLLECT_TELEMETRY: 'false'
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
+      AZURE_DEV_COLLECT_TELEMETRY: 'no'
+      AZD_NON_INTERACTIVE: 'true'
+
+    steps:
+      # Match the immutable pins used by the company's historical workflows.
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Validate manual retry inputs before artifact download
+        id: ready
+        env:
+          RAG_RESOLVED_CONFIG_RUN_ID: ${{ inputs.resolved_config_run_id }}
+          RAG_RESOLVED_CONFIG_RUN_ATTEMPT: ${{ inputs.resolved_config_run_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 or newer is required.' }
+          if ($env:RAG_RESOLVED_CONFIG_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z') {
+            throw 'resolved_config_run_attempt must be a positive decimal integer.'
+          }
+          if ($env:RAG_RESOLVED_CONFIG_RUN_ID -ne '') {
+            if ($env:RAG_RESOLVED_CONFIG_RUN_ID -cnotmatch '\A[1-9][0-9]*\z') {
+              throw 'resolved_config_run_id must be a positive decimal integer, or blank for a new deployment.'
+            }
+            # BEGIN retry artifact producer verification
+            $headers = $null
+            $producer = $null
+            try {
+              $expectedWorkflowPath = '.github/workflows/deploy-rag.yml'
+              if ([string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY) -or
+                  [string]::IsNullOrWhiteSpace($env:GITHUB_REF_NAME) -or
+                  [string]::IsNullOrWhiteSpace($env:GITHUB_API_URL) -or
+                  [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+                throw 'Required GitHub retry verification context is missing.'
+              }
+              $runAttemptUri = [uri]('{0}/repos/{1}/actions/runs/{2}/attempts/{3}' -f
+                $env:GITHUB_API_URL.TrimEnd('/'), $env:GITHUB_REPOSITORY,
+                $env:RAG_RESOLVED_CONFIG_RUN_ID, $env:RAG_RESOLVED_CONFIG_RUN_ATTEMPT)
+              if (-not $runAttemptUri.IsAbsoluteUri -or $runAttemptUri.Scheme -cne 'https' -or
+                  -not [string]::IsNullOrEmpty($runAttemptUri.UserInfo)) {
+                throw 'GitHub retry verification requires an HTTPS API URL without user information.'
+              }
+              $headers = @{
+                Authorization = 'Bearer {0}' -f $env:GH_TOKEN
+                Accept = 'application/vnd.github+json'
+                'X-GitHub-Api-Version' = '2022-11-28'
+              }
+              $producer = Invoke-RestMethod -Uri $runAttemptUri -Method Get -Headers $headers `
+                -MaximumRedirection 0 -TimeoutSec 60 -Verbose:$false -Debug:$false -ErrorAction Stop
+              if ($null -eq $producer -or $producer -is [array] -or
+                  $producer.repository.full_name -cne $env:GITHUB_REPOSITORY -or
+                  $producer.head_repository.full_name -cne $env:GITHUB_REPOSITORY -or
+                  $producer.event -cne 'workflow_dispatch' -or
+                  $producer.path -cne $expectedWorkflowPath -or
+                  $producer.head_branch -cne $env:GITHUB_REF_NAME -or
+                  [string]$producer.id -cne $env:RAG_RESOLVED_CONFIG_RUN_ID -or
+                  [string]$producer.run_attempt -cne $env:RAG_RESOLVED_CONFIG_RUN_ATTEMPT -or
+                  $producer.status -cne 'completed') {
+                throw 'Retry artifact producer metadata did not match the permitted completed manual run.'
+              }
+            }
+            catch {
+              throw 'Retry artifact producer verification failed; download is blocked. Use a completed manual run of this workflow in the same repository and ref.'
+            }
+            finally {
+              if ($null -ne $headers) { $headers.Clear() }
+              $headers = $null
+              $producer = $null
+            }
+            # END retry artifact producer verification
+            # Keep downloaded input separate from newly generated resolved JSON.
+            foreach ($directory in @('./config', './config/resolved', './config/resolved/retry')) {
+              if (Test-Path -LiteralPath $directory) {
+                $item = Get-Item -LiteralPath $directory -Force
+                if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                  throw 'The retry artifact destination must contain only real directories, not files or links.'
+                }
+              }
+            }
+            if ((Test-Path -LiteralPath './config/resolved/retry') -and
+                @(Get-ChildItem -LiteralPath './config/resolved/retry' -Force).Count -ne 0) {
+              throw 'The retry artifact destination must be empty before download.'
+            }
+          }
+          elseif ($env:RAG_RESOLVED_CONFIG_RUN_ATTEMPT -cne '1') {
+            throw 'resolved_config_run_attempt requires resolved_config_run_id unless it is the default 1.'
+          }
+
+      - name: Download the prior resolved configuration for an explicit retry
+        if: ${{ inputs.resolved_config_run_id != '' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0; verified tag commit
+        with:
+          name: rag-resolved-${{ inputs.resolved_config_run_id }}-${{ inputs.resolved_config_run_attempt }}
+          path: config/resolved/retry
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.resolved_config_run_id }}
+
+      - name: Select deployment configuration without generating names
+        id: config
+        env:
+          RAG_RESOLVED_CONFIG_RUN_ID: ${{ inputs.resolved_config_run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = './config/deploy.json'
+          $artifactPath = 'config/resolved/*.json'
+          if ($env:RAG_RESOLVED_CONFIG_RUN_ID -ne '') {
+            $files = @(Get-ChildItem -LiteralPath './config/resolved/retry' -Force -ErrorAction Stop)
+            if ($files.Count -ne 1 -or $files[0].PSIsContainer -or
+                ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $files[0].Name -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]*\.json\z') {
+              throw 'Retry requires exactly one regular JSON file in the downloaded artifact, with no other entries.'
+            }
+            $path = $files[0].FullName
+            try { $retry = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable }
+            catch { throw 'Retry artifact must contain valid deployment JSON; its contents were not printed.' }
+            if ($retry -isnot [System.Collections.IDictionary] -or
+                $retry.ResolvedConfiguration -isnot [bool] -or $retry.ResolvedConfiguration -ne $true -or
+                $retry.AutoGenerateNames -isnot [bool] -or $retry.AutoGenerateNames -ne $false) {
+              throw 'Retry requires ResolvedConfiguration: true and AutoGenerateNames: false as JSON booleans.'
+            }
+            foreach ($name in @('environmentName', 'resourceGroupName', 'DeploymentId')) {
+              if ($retry[$name] -isnot [string] -or [string]::IsNullOrWhiteSpace($retry[$name])) {
+                throw 'Retry requires concrete environmentName, resourceGroupName and DeploymentId strings.'
+              }
+            }
+            # Only validate an already-resolved retry with this reader. Reading the
+            # new-deployment config here would generate and discard fresh names.
+            . ./scripts/common.ps1
+            . ./scripts/deploy-config.ps1
+            try { $null = Read-DeploymentConfig -Path $path }
+            catch { throw 'Retry configuration failed deployment schema validation; no new target was generated.' }
+            # The deployment script may save another resolved file. Retain only
+            # this validated input so retries of this run still have exactly one.
+            $artifactPath = $path
+          }
+          "path=$path" >> $env:GITHUB_OUTPUT
+          "artifact_path=$artifactPath" >> $env:GITHUB_OUTPUT
+
+      - name: Validate deployment configuration and required secrets
+        env:
+          RAG_DEPLOY_CONFIG: ${{ steps.config.outputs.path }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          FRONTEND_BASIC_AUTH_SECRET: ${{ secrets.FRONTEND_AUTH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID')) {
+            $id = [guid]::Empty
+            if (-not [guid]::TryParse([Environment]::GetEnvironmentVariable($name), [ref]$id)) {
+              throw "Required repository secret $name must contain a GUID."
+            }
+          }
+          try {
+            $document = [System.Text.Json.JsonDocument]::Parse((Get-Content -LiteralPath $env:RAG_DEPLOY_CONFIG -Raw))
+          }
+          catch { throw 'Selected configuration must contain valid deployment JSON; its contents were not printed.' }
+          try {
+            if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+              throw 'Selected configuration must contain a JSON object.'
+            }
+            # Match the reader's case-insensitive keys, without generating names.
+            # Enumerate raw properties so duplicate JSON keys cannot be discarded.
+            $config = @{}
+            foreach ($property in $document.RootElement.EnumerateObject()) {
+              if ($config.ContainsKey($property.Name)) { throw 'Duplicate setting in deployment configuration.' }
+              $config[$property.Name] = $property.Value.GetRawText() | ConvertFrom-Json -AsHashtable -NoEnumerate
+            }
+          }
+          finally { $document.Dispose() }
+          $pdfSettings = @{
+            ProvisionPageContainer = 'ProvisionPageContainer'
+            pdfPreviewEnabled = 'PDF_PREVIEW_ENABLED'
+          }
+          foreach ($key in $pdfSettings.Keys) {
+            $alias = $pdfSettings[$key]
+            if ($key -cne $alias -and $config.ContainsKey($key) -and $config.ContainsKey($alias)) {
+              throw 'Duplicate PDF setting aliases in deployment configuration.'
+            }
+            $value = $false
+            if ($config.ContainsKey($key)) { $value = $config[$key] }
+            elseif ($config.ContainsKey($alias)) { $value = $config[$alias] }
+            if ($value -isnot [bool]) { throw 'ProvisionPageContainer and pdfPreviewEnabled must be JSON booleans.' }
+            if ($value) { throw 'Benefit Search does not use PDF ingestion or preview. Set ProvisionPageContainer and pdfPreviewEnabled to false or omit them.' }
+          }
+          $cuSettings = @{
+            contentUnderstandingModelName = 'CONTENT_UNDERSTANDING_MODEL_NAME'
+            contentUnderstandingModelDeploymentName = 'CONTENT_UNDERSTANDING_MODEL_DEPLOYMENT_NAME'
+          }
+          foreach ($key in $cuSettings.Keys) {
+            $alias = $cuSettings[$key]
+            if ($config.Contains($key) -and $config.Contains($alias)) { throw 'Duplicate CU model setting aliases in deployment configuration.' }
+            $value = ''
+            if ($config.ContainsKey($key)) { $value = $config[$key] }
+            elseif ($config.ContainsKey($alias)) { $value = $config[$alias] }
+            if ($value -isnot [string] -or ($value -ne '' -and $value -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z')) {
+              throw 'CU model settings must be strings of 1-128 letters, digits, dots, underscores or hyphens, starting with a letter or digit.'
+            }
+            if ($value -ne '') {
+              throw 'Benefit Search does not use Content Understanding. Remove CU model settings or leave them empty in the selected configuration.'
+            }
+          }
+          $configuredSubscription = [guid]::Empty
+          if (-not [guid]::TryParse([string]$config.SubscriptionId, [ref]$configuredSubscription) -or
+              $configuredSubscription -ne [guid]$env:AZURE_SUBSCRIPTION_ID) {
+            throw 'Selected configuration SubscriptionId must match AZURE_SUBSCRIPTION_ID; no target is silently overridden.'
+          }
+          . ./scripts/common.ps1
+          Assert-FrontendBasicAuthSecret $env:FRONTEND_BASIC_AUTH_SECRET
+          # FRONTEND_AUTH must be the existing username:bcrypt-cost-12 credential
+          # line, not a plaintext password. Never print it or write it to a file.
+
+      - name: Validate separate diagnostics authentication
+        env:
+          FRONTEND_BASIC_AUTH_SECRET: ${{ secrets.FRONTEND_AUTH }}
+          DIAGNOSTICS_BASIC_AUTH_SECRET: ${{ secrets.DIAGNOSTICS_AUTH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrEmpty($env:DIAGNOSTICS_BASIC_AUTH_SECRET)) {
+            throw 'Repository secret DIAGNOSTICS_AUTH is required: username:bcrypt-cost-12 with a username different from FRONTEND_AUTH.'
+          }
+          . ./scripts/common.ps1
+          Assert-FrontendBasicAuthSecret $env:DIAGNOSTICS_BASIC_AUTH_SECRET
+          if ($env:DIAGNOSTICS_BASIC_AUTH_SECRET.Split(':')[0] -ceq $env:FRONTEND_BASIC_AUTH_SECRET.Split(':')[0]) {
+            throw 'DIAGNOSTICS_AUTH must use a different username from FRONTEND_AUTH.'
+          }
+
+      - name: Set up Python 3.12
+        id: python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Azure Developer CLI
+        uses: Azure/setup-azd@c495e71ba59e44bfaaac10a32c8ee90d191ca4a3 # v2.2.1
+        with:
+          version: '1.37.2'
+
+      - name: Prepare Azure CLI, Container Apps extension and Bicep
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:AZURE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'rag-azure-cli'
+          $env:AZD_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'rag-azd'
+          "AZURE_CONFIG_DIR=$env:AZURE_CONFIG_DIR" >> $env:GITHUB_ENV
+          "AZD_CONFIG_DIR=$env:AZD_CONFIG_DIR" >> $env:GITHUB_ENV
+          $null = Get-Command az -ErrorAction Stop
+          az version --output json
+          if ($LASTEXITCODE -ne 0) { throw 'The hosted runner Azure CLI is unavailable.' }
+          az extension add --name containerapp --upgrade --only-show-errors
+          if ($LASTEXITCODE -ne 0) { throw 'Container Apps CLI extension setup failed.' }
+          az bicep install --version v0.47.16 --only-show-errors
+          if ($LASTEXITCODE -ne 0) { throw 'Bicep installation failed.' }
+          $compiler = Join-Path $env:AZURE_CONFIG_DIR 'bin/bicep.exe'
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Installed Bicep compiler was not found.' }
+          & $compiler --version
+          if ($LASTEXITCODE -ne 0) { throw 'Bicep compiler verification failed.' }
+          "AZD_BICEP_TOOL_PATH=$compiler" >> $env:GITHUB_ENV
+          azd version
+          if ($LASTEXITCODE -ne 0) { throw 'Azure Developer CLI setup failed.' }
+
+      - name: Install deployment-only Python dependencies
+        env:
+          PYTHON_EXECUTABLE: ${{ steps.python.outputs.python-path }}
+        run: |
+          pwsh -NoProfile -File ./scripts/setup-deployment.ps1 -PythonExecutable $env:PYTHON_EXECUTABLE
+          if ($LASTEXITCODE -ne 0) { throw 'Deployment dependency setup failed.' }
+          # No npm install or local Docker build: FRONTEND_AUTH is already hashed,
+          # and azure.yaml builds both service images remotely in ACR.
+
+      - name: Authenticate Azure CLI using existing OIDC federation
+        uses: azure/login@8c334a195cbb38e46038007b304988d888bf676a # v2.0.0; existing company pin
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Authenticate azd using the same OIDC identity
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          az account set --subscription $env:AZURE_SUBSCRIPTION_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Azure CLI subscription selection failed.' }
+          azd auth login `
+            --client-id $env:AZURE_CLIENT_ID `
+            --tenant-id $env:AZURE_TENANT_ID `
+            --federated-credential-provider github `
+            --no-prompt
+          if ($LASTEXITCODE -ne 0) { throw 'Azure Developer CLI OIDC authentication failed.' }
+          # The GitHub provider obtains renewable assertions from the runner's
+          # OIDC endpoint. No client secret, token export, browser or device login.
+
+      - name: Deploy Benefit Search
+        env:
+          DIAGNOSTICS_ENABLED: 'true'
+          DIAGNOSTICS_BASIC_AUTH_SECRET: ${{ secrets.DIAGNOSTICS_AUTH }}
+          RAG_DEPLOY_CONFIG: ${{ steps.config.outputs.path }}
+          RAG_AZURE_CLI_OIDC_REFRESH: 'true'
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          FRONTEND_BASIC_AUTH_SECRET: ${{ secrets.FRONTEND_AUTH }}
+        run: |
+          $arguments = @('-NoProfile', '-File', './scripts/deploy.ps1', '-ConfigFile', $env:RAG_DEPLOY_CONFIG)
+          pwsh @arguments
+          if ($LASTEXITCODE -ne 0) { throw 'Benefit Search deployment failed. Review the sanitized step output.' }
+
+      - name: Retain non-secret resolved deployment configuration
+        if: ${{ always() && steps.config.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rag-resolved-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.config.outputs.artifact_path }}
+          if-no-files-found: ignore
+          retention-days: 7
+          # Never upload .azure/, .azd/, diagnostic logs, credentials or tokens.

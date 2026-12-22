@@ -1,0 +1,57 @@
+﻿# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+config.local.json
+**/config.local.json
+/config/resolved/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node.js
+node_modules/
+dist/
+build/
+coverage/
+
+# Logs and temporary files
+*.log
+.logs/
+**/errors.sqlite3*
+# Existing local test data must not be committed.
+.local-rag/
+.analysis/
+**/library.sqlite3*
+**/services.db*
+scripts/logs/
+*.tmp
+tmp/
+temp/
+
+# VS Code and IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Azure CLI / azd local state (including environment values)
+.azure/
+.azd/
+
+# Generated infrastructure files
+infra/generated/
+/infra/main.json
+/infra/resources.json

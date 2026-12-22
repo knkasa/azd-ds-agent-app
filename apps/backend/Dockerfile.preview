@@ -1,0 +1,31 @@
+# Build context: repository root. Legacy apps/backend/Dockerfile is unchanged.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    ANALYSIS_DATA_DIR=/app/data \
+    ANALYSIS_DB_PATH=/app/data/sales.db \
+    ANALYSIS_WORK_DIR=/app/data/analysis-jobs \
+    DIAGNOSTICS_ENABLED=false \
+    LOCAL_DIAGNOSTICS_ENABLED=false
+
+WORKDIR /app
+COPY apps/backend/requirements.txt ./
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir -r requirements.txt \
+    && groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /app/data \
+    && chown app:app /app/data
+COPY --chown=app:app apps/backend/src ./src
+COPY --chown=app:app sample-data/dim_dates.csv ./data/dim_dates.csv
+COPY --chown=app:app sample-data/dim_products.csv ./data/dim_products.csv
+COPY --chown=app:app sample-data/fact_sales.csv ./data/fact_sales.csv
+COPY --chown=app:app sample-data/powerbi_test_ontology_filled.json ./data/powerbi_test_ontology_filled.json
+USER 10001:10001
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2).close()"
+CMD ["python", "-m", "uvicorn", "src.preview:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

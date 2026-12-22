@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+name: pdf-rag-template
+resourceGroup: ${AZURE_RESOURCE_GROUP}
+requiredVersions:
+  azd: '>= 1.35.1'
+infra:
+  provider: bicep
+  path: infra
+  module: main
+services:
+  backend:
+    project: .
+    host: containerapp
+    language: docker
+    resourceName: ${BACKEND_APP_NAME}
+    module: modules/container-apps/backend
+    apiVersion: '2025-07-01'
+    docker:
+      path: apps/backend/Dockerfile.preview
+      context: .
+      remoteBuild: true
+  frontend:
+    project: apps/frontend
+    host: containerapp
+    language: docker
+    resourceName: ${FRONTEND_APP_NAME}
+    module: modules/container-apps/frontend
+    apiVersion: '2025-07-01'
+    docker:
+      path: Dockerfile
+      context: .
+      remoteBuild: true

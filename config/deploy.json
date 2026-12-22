@@ -1,0 +1,12 @@
+{
+  "SubscriptionId": "xxxxx",
+  "Location": "japaneast",
+  "RegisterProviders": true,
+  "CHAT_MODEL_NAME": "gpt-5.4-mini",
+  "CHAT_MODEL_VERSION": "2026-03-17",
+  "ProvisionPageContainer": false,
+  "pdfPreviewEnabled": false,
+  "chatModelCapacity": 100,
+  "AutoGenerateNames": true,
+  "ModelsVerified": true
+}

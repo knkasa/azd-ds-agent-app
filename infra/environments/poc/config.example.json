@@ -1,0 +1,20 @@
+﻿{
+  "environmentName": "poc",
+  "resourceGroupName": "",
+  "subscriptionId": "",
+  "location": "japaneast",
+  "allowedFrontendIpCidr": "",
+  "chatModelName": "",
+  "chatModelVersion": "",
+  "chatModelDeploymentName": "chat",
+  "chatModelSku": "GlobalStandard",
+  "chatModelCapacity": 10,
+  "embeddingModelName": "text-embedding-3-small",
+  "embeddingModelVersion": "1",
+  "embeddingModelDeploymentName": "embedding",
+  "embeddingModelCapacity": 10,
+  "embeddingDimensions": 1536,
+  "containerMinReplicas": 0,
+  "containerMaxReplicas": 1,
+  "storageNetworkAccess": "identity"
+}

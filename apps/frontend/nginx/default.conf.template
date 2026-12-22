@@ -1,0 +1,132 @@
+limit_req_zone $binary_remote_addr zone=diagnostics:10m rate=30r/m;
+
+server {
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    auth_basic "Knowledge Assistant";
+    auth_basic_user_file /tmp/nginx-auth/users;
+    access_log off;
+    error_log /dev/stderr crit;
+
+    client_max_body_size 16k;
+    client_body_timeout 15s;
+    resolver ${NGINX_RESOLVER} valid=30s ipv6=off;
+    resolver_timeout 5s;
+    # Use a different substitution name so envsubst never expands the Nginx
+    # variable $BACKEND_ORIGIN used in proxy_pass below.
+    set $BACKEND_ORIGIN "${NGINX_BACKEND_ORIGIN}";
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'" always;
+    add_header Cache-Control "no-store" always;
+
+    location = /health {
+        auth_basic off;
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # Keep API failures as API failures, never return the SPA for /api.
+    location = /api {
+        try_files /__missing_api_route__ =404;
+    }
+
+    location = /diagnostics {
+        auth_basic "Knowledge Diagnostics";
+        auth_basic_user_file /tmp/nginx-auth/diagnostics;
+        limit_req zone=diagnostics burst=10 nodelay;
+        try_files /index.html =404;
+    }
+
+    location = /diagnostics/ {
+        auth_basic "Knowledge Diagnostics";
+        auth_basic_user_file /tmp/nginx-auth/diagnostics;
+        limit_req zone=diagnostics burst=10 nodelay;
+        try_files /index.html =404;
+    }
+
+    location = /api/diagnostics {
+        auth_basic "Knowledge Diagnostics";
+        auth_basic_user_file /tmp/nginx-auth/diagnostics;
+        limit_req zone=diagnostics burst=10 nodelay;
+        limit_req_status 429;
+        proxy_pass $BACKEND_ORIGIN$request_uri;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        # The backend independently verifies diagnostics credentials.
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Host "${NGINX_BACKEND_HOST}";
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_ssl_server_name on;
+        proxy_ssl_name "${NGINX_BACKEND_HOST}";
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 3;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+        proxy_intercept_errors off;
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Cache-Control;
+    }
+
+    location ^~ /api/diagnostics/ {
+        auth_basic "Knowledge Diagnostics";
+        auth_basic_user_file /tmp/nginx-auth/diagnostics;
+        try_files /__missing_diagnostics_route__ =404;
+    }
+
+    location ^~ /api/ {
+        access_log off;
+        proxy_buffering off;
+        # A variable upstream defers DNS resolution to request time. $request_uri
+        # preserves /api/ and its query string; there is deliberately no rewrite.
+        proxy_pass $BACKEND_ORIGIN$request_uri;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Authorization "";
+        proxy_set_header Host "${NGINX_BACKEND_HOST}";
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_ssl_server_name on;
+        proxy_ssl_name "${NGINX_BACKEND_HOST}";
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 3;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 180s;
+        proxy_read_timeout 180s;
+        proxy_intercept_errors off;
+        proxy_hide_header X-Powered-By;
+        proxy_hide_header Cache-Control;
+    }
+
+    location ^~ /assets/ {
+        auth_basic_user_file /tmp/nginx-auth/assets;
+        try_files $uri =404;
+    }
+
+    location /pdfjs/ {
+        try_files $uri =404;
+    }
+
+    location ~ \.mjs$ {
+        types { application/javascript mjs; }
+        try_files $uri =404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

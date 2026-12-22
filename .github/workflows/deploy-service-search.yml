@@ -1,0 +1,76 @@
+name: Deploy Benefit Search preview (existing apps)
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource_group:
+        description: Existing resource group containing both Container Apps
+        required: true
+        type: string
+      registry_name:
+        description: Existing ACR name (not a URL)
+        required: true
+        type: string
+      backend_app:
+        description: Existing internal backend app (port 8000)
+        required: true
+        type: string
+      frontend_app:
+        description: Existing authenticated frontend app (port 8080)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-rag-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PREVIEW_RESOURCE_GROUP: ${{ inputs.resource_group }}
+      PREVIEW_REGISTRY: ${{ inputs.registry_name }}
+      PREVIEW_BACKEND: ${{ inputs.backend_app }}
+      PREVIEW_FRONTEND: ${{ inputs.frontend_app }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_CORE_OUTPUT: none
+      AZURE_CORE_COLLECT_TELEMETRY: 'false'
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
+    steps:
+      - name: Checkout selected revision
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Validate inputs locally before login
+        run: |
+          .\scripts\deploy-service-search.ps1 -SubscriptionId $env:AZURE_SUBSCRIPTION_ID `
+            -ResourceGroupName $env:PREVIEW_RESOURCE_GROUP -RegistryName $env:PREVIEW_REGISTRY `
+            -BackendAppName $env:PREVIEW_BACKEND -FrontendAppName $env:PREVIEW_FRONTEND `
+            -ImageTag "p${env:GITHUB_RUN_ID}a${env:GITHUB_RUN_ATTEMPT}"
+      - name: Sign in with isolated Azure CLI OIDC
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:AZURE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'service-search-azure-cli'
+          "AZURE_CONFIG_DIR=$env:AZURE_CONFIG_DIR" >> $env:GITHUB_ENV
+          $env:RAG_AZURE_CLI_OIDC_REFRESH = 'true'
+          "RAG_AZURE_CLI_OIDC_REFRESH=true" >> $env:GITHUB_ENV
+          . .\scripts\common.ps1
+          Update-AzureCliGitHubOidcLogin -Force
+          $null = Invoke-Native -Command az -Arguments @('extension', 'add', '--name', 'containerapp', '--upgrade',
+            '--only-show-errors', '--output', 'none') -Operation 'Prepare Container Apps CLI'
+      - name: Build and update existing apps only
+        run: |
+          .\scripts\deploy-service-search.ps1 -SubscriptionId $env:AZURE_SUBSCRIPTION_ID `
+            -ResourceGroupName $env:PREVIEW_RESOURCE_GROUP -RegistryName $env:PREVIEW_REGISTRY `
+            -BackendAppName $env:PREVIEW_BACKEND -FrontendAppName $env:PREVIEW_FRONTEND `
+            -ImageTag "p${env:GITHUB_RUN_ID}a${env:GITHUB_RUN_ATTEMPT}" -Apply

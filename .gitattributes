@@ -1,0 +1,6 @@
+# Linux shell entrypoints and container configuration must retain LF in Windows checkouts.
+*.sh text eol=lf
+*.envsh text eol=lf
+*.template text eol=lf
+*.conf text eol=lf
+Dockerfile text eol=lf

@@ -1,0 +1,19 @@
+[project]
+name = "foundry-rag-backend"
+version = "0.1.0"
+description = "Stateless PDF RAG with Agent Framework query planning and grounded answer writing"
+requires-python = ">=3.12,<3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+filterwarnings = ["error"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

@@ -1,0 +1,281 @@
+{
+  "ontologyItem": "powerbi_test_Ontology_v1.0.0",
+  "version": "1.0.0",
+  "extractedDate": "2026-07-03T16:10:15.408486Z",
+  "entities": [
+    {
+      "name": "dim_dates",
+      "description": "日付ディメンションテーブル。年・月・四半期など、時系列分析に必要な日付属性を保持し、fact_sales と結合してタイムインテリジェンス分析（前年同月比、累計、移動平均など）を可能にする。",
+      "entityType": "date_table",
+      "properties": [
+        {
+          "name": "Date",
+          "type": "Date",
+          "required": true,
+          "unique": true,
+          "description": "日付（主キー）。YYYY-MM-DD 形式。fact_sales.Date とリレーションを持つ。",
+          "constraints": ["PRIMARY_KEY", "NOT_NULL"]
+        },
+        {
+          "name": "Year",
+          "type": "Integer",
+          "required": true,
+          "unique": false,
+          "description": "西暦年（例: 2025, 2026）。年次集計に使用。",
+          "constraints": ["NOT_NULL"]
+        },
+        {
+          "name": "Month",
+          "type": "String",
+          "required": true,
+          "unique": false,
+          "description": "月名または月番号（例: '01', '2月'）。月次集計・スライサーに使用。",
+          "constraints": ["NOT_NULL"]
+        },
+        {
+          "name": "Quarter",
+          "type": "Integer",
+          "required": true,
+          "unique": false,
+          "description": "四半期（1〜4）。四半期別レポートに使用。",
+          "constraints": ["NOT_NULL", "RANGE:1-4"]
+        }
+      ],
+      "relationships": [],
+      "source": "dim_dates"
+    },
+    {
+      "name": "dim_products",
+      "description": "商品ディメンションテーブル。商品マスタとして商品名・カテゴリ・単価を保持し、売上分析における商品軸を提供する。",
+      "entityType": "standard",
+      "properties": [
+        {
+          "name": "ProductID",
+          "type": "Integer",
+          "required": true,
+          "unique": true,
+          "description": "商品ID（主キー）。fact_sales.ProductID との結合キー。",
+          "constraints": ["PRIMARY_KEY", "NOT_NULL"]
+        },
+        {
+          "name": "ProductName",
+          "type": "String",
+          "required": true,
+          "unique": false,
+          "description": "商品名。レポート表示およびスライサーで使用。",
+          "constraints": ["NOT_NULL"]
+        },
+        {
+          "name": "Category",
+          "type": "String",
+          "required": true,
+          "unique": false,
+          "description": "商品カテゴリ（例: 家電、食品、衣料）。カテゴリ別集計に使用。",
+          "constraints": ["NOT_NULL"]
+        },
+        {
+          "name": "Price",
+          "type": "Decimal",
+          "required": true,
+          "unique": false,
+          "description": "商品単価（円）。売上金額計算の基礎値。",
+          "constraints": ["NOT_NULL", "MIN:0"],
+          "aggregation": {
+            "defaultAggregation": "average"
+          }
+        }
+      ],
+      "relationships": [],
+      "source": "dim_products"
+    },
+    {
+      "name": "fact_sales",
+      "description": "売上ファクトテーブル。1行が1件の売上トランザクションを表し、日付・商品・数量・売上金額を保持する。dim_dates および dim_products と多対一で結合。",
+      "entityType": "fact",
+      "properties": [
+        {
+          "name": "SaleID",
+          "type": "Integer",
+          "required": true,
+          "unique": true,
+          "description": "売上明細ID（主キー）。トランザクションを一意に識別。",
+          "constraints": ["PRIMARY_KEY", "NOT_NULL"]
+        },
+        {
+          "name": "Date",
+          "type": "Date",
+          "required": true,
+          "unique": false,
+          "description": "売上発生日。dim_dates.Date への外部キー。",
+          "constraints": ["NOT_NULL", "FOREIGN_KEY:dim_dates.Date"]
+        },
+        {
+          "name": "ProductID",
+          "type": "Integer",
+          "required": true,
+          "unique": false,
+          "description": "売上対象商品のID。dim_products.ProductID への外部キー。",
+          "constraints": ["NOT_NULL", "FOREIGN_KEY:dim_products.ProductID"]
+        },
+        {
+          "name": "Quantity",
+          "type": "Integer",
+          "required": true,
+          "unique": false,
+          "description": "販売数量。数量ベースの集計に使用。",
+          "constraints": ["NOT_NULL", "MIN:0"],
+          "aggregation": {
+            "defaultAggregation": "sum"
+          }
+        },
+        {
+          "name": "TotalRevenue",
+          "type": "Decimal",
+          "required": true,
+          "unique": false,
+          "description": "1トランザクションあたりの売上金額（円）= Quantity × Price。",
+          "constraints": ["NOT_NULL", "MIN:0"],
+          "aggregation": {
+            "defaultAggregation": "sum"
+          }
+        }
+      ],
+      "relationships": [
+        {
+          "type": "belongs_to",
+          "target": "dim_products",
+          "cardinality": "many-to-one",
+          "description": "各売上明細は1つの商品に紐づく（多対一）。"
+        },
+        {
+          "type": "belongs_to",
+          "target": "dim_dates",
+          "cardinality": "many-to-one",
+          "description": "各売上明細は1つの日付に紐づく（多対一）。"
+        }
+      ],
+      "source": "fact_sales"
+    }
+  ],
+  "relationships": [
+    {
+      "from": "fact_sales",
+      "fromProperty": "ProductID",
+      "to": "dim_products",
+      "toProperty": "ProductID",
+      "type": "belongs_to",
+      "cardinality": "many-to-one",
+      "description": "売上テーブルから商品マスタへの多対一リレーション。商品別売上分析に使用。"
+    },
+    {
+      "from": "fact_sales",
+      "fromProperty": "Date",
+      "to": "dim_dates",
+      "toProperty": "Date",
+      "type": "belongs_to",
+      "cardinality": "many-to-one",
+      "description": "売上テーブルから日付ディメンションへの多対一リレーション。時系列分析（前年比・累計等）に使用。"
+    }
+  ],
+  "measures": [
+    {
+      "name": "Total Revenue",
+      "displayName": "総売上金額",
+      "description": "全期間・全商品の売上金額合計（円）。",
+      "table": "fact_sales",
+      "formatString": "¥#,##0"
+    },
+    {
+      "name": "Total Quantity",
+      "displayName": "総販売数量",
+      "description": "全期間・全商品の販売数量合計。",
+      "table": "fact_sales",
+      "formatString": "#,##0"
+    },
+    {
+      "name": "Average Sale Amount",
+      "displayName": "平均売上単価",
+      "description": "1トランザクションあたりの平均売上金額。",
+      "table": "fact_sales",
+      "formatString": "¥#,##0"
+    },
+    {
+      "name": "Distinct Products Sold",
+      "displayName": "販売商品数（ユニーク）",
+      "description": "販売実績のあるユニーク商品の件数。",
+      "table": "fact_sales",
+      "formatString": "#,##0"
+    },
+    {
+      "name": "Revenue YoY",
+      "displayName": "前年同期売上",
+      "description": "前年同期間の売上金額。前年比較（YoY）分析に使用。",
+      "table": "fact_sales",
+      "formatString": "¥#,##0"
+    },
+    {
+      "name": "Revenue YoY %",
+      "displayName": "前年同期比（%）",
+      "description": "前年同期間比の売上成長率。(当期 - 前期) / 前期。",
+      "table": "fact_sales",
+      "formatString": "0.00%"
+    },
+    {
+      "name": "Revenue YTD",
+      "displayName": "年度累計売上",
+      "description": "年度開始からの売上累計（Year-to-Date）。",
+      "table": "fact_sales",
+      "formatString": "¥#,##0"
+    },
+    {
+      "name": "Revenue by Category",
+      "displayName": "カテゴリ別売上",
+      "description": "商品カテゴリごとに集計した売上金額。",
+      "table": "fact_sales",
+      "formatString": "¥#,##0"
+    },
+    {
+      "name": "Top Product Revenue Share",
+      "displayName": "トップ商品売上構成比",
+      "description": "現在フィルタ中の商品の売上が全体売上に占める割合。",
+      "table": "fact_sales",
+      "formatString": "0.00%"
+    },
+    {
+      "name": "Rolling 3M Revenue",
+      "displayName": "直近3ヶ月移動売上",
+      "description": "直近3ヶ月間の売上金額（移動合計）。トレンド分析に使用。",
+      "table": "fact_sales",
+      "formatString": "¥#,##0"
+    }
+  ],
+  "businessRules": [
+    {
+      "id": "BR001",
+      "description": "販売数量は必ず0以上であること。",
+      "severity": "error"
+    },
+    {
+      "id": "BR002",
+      "description": "売上金額は必ず0以上であること。",
+      "severity": "error"
+    },
+    {
+      "id": "BR003",
+      "description": "TotalRevenue は理論上 Quantity × Price と整合すること（丸め誤差は許容）。",
+      "severity": "warning"
+    },
+    {
+      "id": "BR004",
+      "description": "全ての売上明細は有効な商品IDと日付を持つこと。",
+      "severity": "error"
+    }
+  ],
+  "dataBindings": {},
+  "metadata": {
+    "generation_date": "2026-07-03T16:10:15.241445",
+    "source_model": "powerbi_test",
+    "language": "ja-JP",
+    "notes": "説明文（description）、集計情報（measures / aggregation）、業務ルールの説明はサンプル用に手動で追加。"
+  }
+}
