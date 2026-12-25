@@ -9,3 +9,7 @@ Run as,
 ```
 pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/deploy.json -Username 'admin' -Password 'xxxxxxxx'
 ```
+
+## Note
+- Currently, CSV cannot be swapped.
+- feature/entra-id-login branch supports any CSV data, update ontology.json inside. (Also, use EntraID login)
