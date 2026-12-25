@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from src.analysis_agent import AnalysisGenerator, AnalysisSummary
 from src.analysis_data import REPOSITORY, AnalysisCatalog, validate
-from src.analysis_jobs import AnalysisJobs
+from src.analysis_jobs import MAX_OUTSTANDING_JOBS, MAX_RUNNING_JOBS, AnalysisJobs
 from src.analysis_models import AnalysisError, AnalysisPlan, AnalysisResult, AnalysisTable
 from src.analysis_runner import AnalysisAttemptError, PythonRunner, validate_result
 from src.errors import BackendError
@@ -600,12 +600,29 @@ async def test_deadline_includes_generation_and_queueing(catalog, tmp_path):
     jobs = AnalysisJobs(configuration(tmp_path, ANALYSIS_TIMEOUT_SECONDS=0.15), catalog, generator)
     owner = str(uuid4())
     started = monotonic()
-    first, second = jobs.start("first", owner), jobs.start("second", owner)
+    names = [f"job-{index}" for index in range(MAX_RUNNING_JOBS + 1)]
+    submitted = [jobs.start(name, owner) for name in names]
     await asyncio.gather(*list(jobs.tasks.values()))
     assert monotonic() - started < 0.4
-    assert jobs.get(first.id, owner).status == "timed_out"
-    assert jobs.get(second.id, owner).status == "timed_out"
-    assert generator.calls == ["first"]
+    assert {jobs.get(job.id, owner).status for job in submitted} == {"timed_out"}
+    # Four jobs generate in parallel; the fifth times out while still queued.
+    assert sorted(generator.calls) == names[:MAX_RUNNING_JOBS]
+
+
+@pytest.mark.anyio
+async def test_outstanding_job_limit_returns_busy(catalog, tmp_path):
+    class Blocked(Generator):
+        async def plan(self, question, code, error):
+            await asyncio.Event().wait()
+
+    jobs = AnalysisJobs(configuration(tmp_path), catalog, Blocked())
+    owner = str(uuid4())
+    for index in range(MAX_OUTSTANDING_JOBS):
+        jobs.start(f"job-{index}", owner)
+    with pytest.raises(BackendError) as caught:
+        jobs.start("one too many", owner)
+    assert (caught.value.status_code, caught.value.code) == (429, "analysis_busy")
+    await jobs.close()
 
 
 @pytest.mark.anyio
