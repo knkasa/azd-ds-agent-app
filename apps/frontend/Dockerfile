@@ -26,7 +26,7 @@ RUN sed -i 's/\r$//' /docker-entrypoint.d/15-runtime-env.envsh /etc/nginx/templa
   && chmod 755 /docker-entrypoint.d/15-runtime-env.envsh
 # Only these environment variables are substituted by the official startup hook.
 # Nginx variables such as $proxy_host and $request_uri must remain intact.
-ENV NGINX_ENVSUBST_FILTER="^(NGINX_BACKEND_ORIGIN|NGINX_BACKEND_HOST|NGINX_RESOLVER)$"
+ENV NGINX_ENVSUBST_FILTER="^(NGINX_BACKEND_ORIGIN|NGINX_BACKEND_HOST|NGINX_RESOLVER|NGINX_FRONTEND_AUTH_MODE|NGINX_APP_AUTH_REALM)$"
 USER 101:101
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

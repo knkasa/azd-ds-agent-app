@@ -13,6 +13,8 @@ push、PR、スケジュールによる自動配置はありません。ワー�
 
 実装は[deploy-rag.yml](deploy-rag.yml)、新規配置の設定は[config/deploy.json](../../config/deploy.json)です。
 
+> **注意:** 共有の`config/deploy.json`は`"FrontendAuthMode": "entra"`（ローカル配置向けのEntra IDモード）です。このWorkflowはBasic認証と診断画面を有効化するため、そのままでは資格情報の検証で（Azureの変更前に）停止します。Workflowで配置する場合は`FrontendAuthMode`を`basic`にした設定を使ってください。Entra IDモードにはアプリ登録の作成権限も必要です。
+
 1. 配置設定のサブスクリプション、リージョン、モデルの名前・版・SKU・容量、費用、クォータを確認します。モデルが使えることと、希望する容量が確保できることは別です。
 2. `ModelsVerified: true`の承認、`ProvisionPageContainer: false`・`pdfPreviewEnabled: false`、CU model設定がないことを確認します。旧true設定・非空CU modelはAzureログイン前に拒否します。
 3. GitHubの「Actions」で **Deploy Benefit Search** を開き、「Run workflow」を選びます。通常は`main`です。別ブランチ・タグは既存OIDC信頼設定で許可されたものだけを使います。

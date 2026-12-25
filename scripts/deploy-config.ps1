@@ -13,6 +13,7 @@ function Get-DeploymentFileEnvironmentMap {
         maxPagesPerDocument = 'MAX_PAGES_PER_DOCUMENT'; pdfPreviewEnabled = 'PDF_PREVIEW_ENABLED'
         preserveFoundryProjectAssociation = 'PRESERVE_FOUNDRY_PROJECT_ASSOCIATION'
         additionalStorageIpCidrs = 'ADDITIONAL_STORAGE_IP_CIDRS'
+        frontendAuthMode = 'FRONTEND_AUTH_MODE'
         contentUnderstandingModelName = 'CONTENT_UNDERSTANDING_MODEL_NAME'
         contentUnderstandingModelDeploymentName = 'CONTENT_UNDERSTANDING_MODEL_DEPLOYMENT_NAME'
     }

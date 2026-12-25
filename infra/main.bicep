@@ -73,6 +73,17 @@ param allowedFrontendIpCidr string = ''
 @secure()
 param frontendBasicAuthSecret string = ''
 
+@description('basic: Nginx shared Basic login. entra: Container Apps Entra ID authentication only.')
+@allowed(['basic', 'entra'])
+param frontendAuthMode string = 'basic'
+
+param entraClientId string = ''
+
+param entraTenantId string = ''
+
+@secure()
+param entraClientSecret string = ''
+
 param diagnosticsEnabled bool = false
 @secure()
 param diagnosticsBasicAuthSecret string = ''
@@ -140,6 +151,10 @@ module resources 'resources.bicep' = {
 		embeddingDimensions: embeddingDimensions
 		allowedFrontendIpCidr: allowedFrontendIpCidr
 		frontendBasicAuthSecret: frontendBasicAuthSecret
+		frontendAuthMode: frontendAuthMode
+		entraClientId: entraClientId
+		entraTenantId: entraTenantId
+		entraClientSecret: entraClientSecret
 		diagnosticsEnabled: diagnosticsEnabled
 		diagnosticsBasicAuthSecret: diagnosticsBasicAuthSecret
 		containerMinReplicas: containerMinReplicas

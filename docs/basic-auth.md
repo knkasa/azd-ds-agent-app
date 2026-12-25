@@ -10,6 +10,21 @@ Azure配置のNginxは、HTTPS上で共有ID・パスワードを要求します
 内部バックエンドに到達可能な別ワークロードとの信頼境界は、フロントエンドBasic認証とは別です。
 ローカルVite・通常APIは未認証です。ループバックのまま利用し、トンネルや全インターフェースで公開しないでください。
 
+## Entra IDモード（Basic認証の代わり）
+
+設定ファイルの`"FrontendAuthMode": "entra"`（共有の[config/deploy.json](../config/deploy.json)の値）で、フロントエンドはContainer Appsの組み込みEntra ID認証だけを使います。
+Nginxの共有Basic認証は無効になり、NginxはContainer Appsが付与する`X-MS-CLIENT-PRINCIPAL-ID`のない要求を、完全一致の`/health`以外すべて401で拒否します。
+BicepがEntra認証設定（未認証時はサインインへリダイレクト、`/health`だけ除外）とプロバイダーシークレット
+`microsoft-provider-authentication-secret`を管理するため、再配置しても設定・シークレットは消えません。ポータル操作は不要です。
+
+- `pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/deploy.json`（ID／パスワードなし）で、環境専用のアプリ登録`<環境名>-frontend-auth`（単一テナント、テナント内の全ユーザーがサインイン可能）と6か月のクライアントシークレットを作成し、構築後にサインインのコールバックURLを登録します。Azure CLIのユーザーにアプリ登録の権限が必要です。
+- azd環境には`FRONTEND_AUTH_MODE`・`ENTRA_CLIENT_ID`・`ENTRA_TENANT_ID`（秘密ではない値）だけを保存し、シークレットはプロセス内だけで扱います。再実行では同じアプリ登録と稼働中アプリのシークレットを再利用します。
+- アプリ登録は**リソースグループ外**です。グループ削除後に`az ad app delete --id <ENTRA_CLIENT_ID>`で削除してください（配置完了時にコマンドを表示します）。シークレットは6か月で失効するため、それまでに再配置などで更新してください。
+- 既存環境の更新は`Invoke-AppDeploy`でも行えます。既存のプロバイダーシークレットをプロセス内だけで読み直してBicepへ渡します。別のシークレットへ更新する場合だけ`ENTRA_CLIENT_SECRET`をプロセス環境で渡してください。
+- ポータルでEntra認証を有効化しただけの`basic`モードのまま再配置すると、Bicepがシークレット一覧を置き換えるため、プロバイダーシークレットが削除されサインインが壊れます。
+- Entra IDモードでは`-Username`/`-Password`と診断画面（Basic認証）を拒否し、Entra IDモードの環境をBasic認証へ戻すことはできません。
+- 準備完了確認はEntra設定（有効化・`/health`だけ除外・クライアントID・シークレット名）と、匿名要求が401またはMicrosoftサインインへのリダイレクトになることを確認します。
+
 ## Actionsでの利用
 
 通常の[GitHub Actions配置](../.github/workflows/README.md)は既存リポジトリSecretの`FRONTEND_AUTH`を使います。

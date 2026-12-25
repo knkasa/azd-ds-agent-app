@@ -19,7 +19,7 @@ it('starts a short asynchronous request with a private same-origin session', asy
   vi.stubGlobal('fetch', fetch);
   expect(await startAnalysis(' Analyze sales ', session)).toEqual(job);
   expect(fetch).toHaveBeenCalledWith('/api/analysis/jobs', expect.objectContaining({
-    method: 'POST', credentials: 'same-origin', redirect: 'error',
+    method: 'POST', credentials: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin',
     headers: expect.objectContaining({ 'X-Analysis-Session': session }),
     body: JSON.stringify({ question: 'Analyze sales' }),
   }));

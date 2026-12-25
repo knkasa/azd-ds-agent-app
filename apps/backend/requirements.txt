@@ -104,11 +104,14 @@ pgmpy==1.1.2
 pillow==13.0.0
 platformdirs==4.14.8
 plotly==7.2.0
+polars==2.2.0
+polars-runtime-32==2.2.0
 propcache==0.5.4
 progressbar2==4.7.1
 psy==0.0.1
 psutil==7.2.2
 py-key-value-aio==0.5.0
+pyarrow==27.0.0
 pycparser==3.11
 pydantic==2.14.1
 pydantic-core==2.50.1

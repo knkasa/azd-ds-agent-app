@@ -94,9 +94,7 @@ if (-not $ScriptsOnly) {
             'infra/environments/poc/config.example.json', 'apps/backend/src/clients.py', 'apps/backend/requirements-dev.txt',
             'apps/backend/pyproject.toml', 'apps/backend/Dockerfile.preview', 'apps/backend/src/preview.py',
             'apps/backend/src/service_agent.py', 'apps/backend/src/service_mcp.py',
-            'apps/backend/src/analysis_worker.py', 'sample-data/dim_dates.csv',
-            'sample-data/dim_products.csv', 'sample-data/fact_sales.csv',
-            'sample-data/powerbi_test_ontology_filled.json',
+            'apps/backend/src/analysis_worker.py', 'sample-data/ontology.json',
             'apps/frontend/package.json', 'apps/frontend/package-lock.json')) {
             if (-not (Test-Path -LiteralPath (Join-Path $script:RepositoryRoot $path) -PathType Leaf)) { throw "Required file missing: $path" }
         }

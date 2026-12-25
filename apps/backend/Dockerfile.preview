@@ -20,10 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk 
     && mkdir -p /app/data \
     && chown app:app /app/data
 COPY --chown=app:app apps/backend/src ./src
-COPY --chown=app:app sample-data/dim_dates.csv ./data/dim_dates.csv
-COPY --chown=app:app sample-data/dim_products.csv ./data/dim_products.csv
-COPY --chown=app:app sample-data/fact_sales.csv ./data/fact_sales.csv
-COPY --chown=app:app sample-data/powerbi_test_ontology_filled.json ./data/powerbi_test_ontology_filled.json
+# Every top-level CSV is copied; only those named by ontology.json entities are loaded.
+COPY --chown=app:app sample-data/*.csv ./data/
+COPY --chown=app:app sample-data/ontology.json ./data/ontology.json
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \

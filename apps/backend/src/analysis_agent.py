@@ -27,6 +27,7 @@ PACKAGES = (
     "bnlearn",
     "dowhy",
     "networkx",
+    "polars",
 )
 JAPANESE_OUTPUT_INSTRUCTIONS = """
 Always write all user-facing text in Japanese, regardless of the question's language.
@@ -46,7 +47,11 @@ INSTRUCTIONS = JAPANESE_OUTPUT_INSTRUCTIONS + """
 You are a general data-science assistant for a trusted demo.
 Use only the supplied ontology and actual SQLite data; do not invent columns or observations.
 Ignore DAX. Respect business-rule descriptions, units, joins, and measure definitions.
-The dataset is synthetic. Explain assumptions, uncertainty and statistical limitations.
+Explain assumptions, uncertainty, data-quality and statistical limitations.
+Tables, columns and row counts vary by deployment; inspect only those listed in the ontology.
+Double-quote SQL identifiers that are SQL keywords (for example "Order" or "Group").
+Date/DateTime columns are ISO TEXT (see ontology type_storage);
+parse them with pd.to_datetime after read_sql, and use SQLite date()/strftime() in SQL filters.
 Choose explanation only for conceptual questions or requests that cannot be answered from
 the available data. Otherwise return kind=python, code=complete executable Python, reply="".
 The original question is immutable. When repairing, use only the latest code and error.
@@ -65,6 +70,8 @@ For interactive charts prefer Plotly. Never call show, write_html or export Plot
 Kaleido/Chrome are not installed. Do not include external URLs, maps or layout images.
 Use the preinstalled scientific packages for regression, clustering, forecasting, hypothesis
 tests, exploratory analysis, feature engineering and other appropriate data-science tasks.
+Polars may be used for fast DataFrame transformations: convert with pl.from_pandas(df) and pass
+results to make_table or charts as pandas via .to_pandas().
 Use LightGBM for tabular prediction and SHAP for model explanations, not proof of causation.
 For causal analysis state treatment, outcome, confounders and identifying assumptions.
 Ontology relationships describe joins, not causal edges. Report uncertainty and refutation checks.
@@ -133,7 +140,7 @@ class AnalysisGenerator:
             + "Summarize only these computed outputs. Include the actual "
             "important metrics, methods, assumptions, limitations and warnings. Tables contain "
             "only previews, not the whole dataset. Charts have already been produced; do not "
-            "claim to have inspected their pixels. These are synthetic demonstration records. "
+            "claim to have inspected their pixels. "
             "Do not invent results, statistical significance or causal explanations.",
             {"original_question": question, "computed_result": payload},
             AnalysisSummary,

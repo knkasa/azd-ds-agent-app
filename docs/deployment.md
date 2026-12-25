@@ -84,13 +84,20 @@ Copy-Item .\config\deploy.json .\config\config.local.json
 | `ProvisionPageContainer` | `false`または省略。ルート配置は`true`を拒否 |
 | `contentUnderstandingModelName`、`contentUnderstandingModelDeploymentName` | 削除する。大文字別名を含め非空値はルート配置で拒否 |
 | `pdfPreviewEnabled` | `false`または省略。`true`は拒否し、実効設定も常に`false` |
+| `FrontendAuthMode` | `entra`（共有設定の値）はEntra ID認証で、ID／パスワード不要。`basic`または省略で共有Basic認証 |
+
+共有設定は`"FrontendAuthMode": "entra"`のため、`pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/deploy.json`だけで配置できます。
+スクリプトがこの環境専用のEntraアプリ登録（`<環境名>-frontend-auth`、テナント内の全ユーザーがサインイン可能）と6か月のクライアントシークレットを作成し、Container AppsのEntra ID認証（匿名は`/health`だけ）で構築・サインインのコールバック登録・配置・準備完了確認まで行います。
+シークレットはプロセス内だけで扱い、azdにはアプリ／テナントIDだけを保存します。Azure CLIのユーザーにアプリ登録の権限が必要です。
+アプリ登録は**リソースグループ外**です。グループ削除後に、表示された`az ad app delete --id <ENTRA_CLIENT_ID>`で削除してください。
+Entra IDモードでは`-Username`/`-Password`と診断画面を拒否し、Basic認証へは戻しません。詳細は[Entra IDモード](basic-auth.md#entra-idモードbasic認証の代わり)を参照してください。
 
 共有設定のsubscription・region・モデル名／版・SKU／capacity・承認・自動命名方針は維持し、`ProvisionPageContainer: false`・`pdfPreviewEnabled: false`としてCU model設定を除去しています。旧true設定・非空CU model・有効な旧PDF/CU CLI指定は外部preflight前に拒否し、取り込み要求を黙って無視しません。
 
 スキーマにない項目・重複別名・不正な型・秘密項目は拒否します。CLIの明示指定はファイル値より優先されます。
 booleanにはJSONの`true`/`false`を使い、文字列にしないでください。
 `chatModelCapacity`・`embeddingModelCapacity`・`embeddingDimensions`・両replica設定は、符号・空白・先頭ゼロのないASCII数字だけの10進整数が必要です。JSON数値／文字列と保存済みazd値・確定設定の実効値を検証し、`0`は`containerMinReplicas`だけで許可します。最大replicaの`2`が残っていれば拒否し、`1`への自動補正やautoscale変更はしません。
-初回資格情報は[Basic認証のローカル準備](basic-auth.md#ローカルでの資格情報準備)で作り、同じPowerShellプロセスから配置します。
+初回資格情報（`basic`の場合）は[Basic認証のローカル準備](basic-auth.md#ローカルでの資格情報準備)で作り、同じPowerShellプロセスから配置します。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\deploy.ps1 -ConfigFile .\config\config.local.json

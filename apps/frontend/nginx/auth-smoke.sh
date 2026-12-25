@@ -77,4 +77,40 @@ check 200 "$asset" -u test-operator:diagnostics-password-fixture-only
 sed 's/\$2b\$/\$2y\$/' /tmp/nginx-auth/users > /tmp/auth-test/rotated
 mv /tmp/auth-test/rotated /tmp/nginx-auth/users
 check 200 / -u test-user:test-password-fixture-only
-echo 'Real Nginx authentication smoke passed: 401/200, bcrypt, health, assets, stripped upstream credentials, PDF HEAD and Range 206.'
+
+kill "$nginx_pid"
+wait "$nginx_pid" 2>/dev/null || true
+if FRONTEND_AUTH_MODE=invalid sh /docker-entrypoint.d/15-runtime-env.envsh >/dev/null 2>&1; then
+  echo 'An unknown frontend authentication mode did not fail closed.' >&2
+  exit 1
+fi
+if FRONTEND_AUTH_MODE=entra DIAGNOSTICS_ENABLED=true sh /docker-entrypoint.d/15-runtime-env.envsh >/dev/null 2>&1; then
+  echo 'Entra mode accepted diagnostics Basic authentication.' >&2
+  exit 1
+fi
+unset FRONTEND_BASIC_AUTH_SECRET DIAGNOSTICS_BASIC_AUTH_SECRET
+export FRONTEND_AUTH_MODE=entra DIAGNOSTICS_ENABLED=false
+/docker-entrypoint.sh nginx -g 'daemon off;' > /tmp/auth-test/nginx-entra.log 2>&1 &
+nginx_pid=$!
+curl --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --max-time 3 --fail http://127.0.0.1:8080/health >/dev/null
+test "$(stat -c '%u:%a' /tmp/nginx-auth/users)" = '101:600'
+test ! -s /tmp/nginx-auth/users
+principal='X-MS-CLIENT-PRINCIPAL-ID: 00000000-0000-0000-0000-000000000001'
+for route in / /api/chat /api/categories "$asset" /health/ /health-check; do
+  check 401 "$route"
+  if grep -qi '^WWW-Authenticate:' /tmp/auth-test/headers; then
+    echo "Entra mode emitted a Basic challenge for $route." >&2
+    exit 1
+  fi
+  check 401 "$route" -u test-user:test-password-fixture-only
+done
+check 200 /health
+check 200 / -H "$principal"
+check 200 "$asset" -H "$principal"
+check 200 /api/categories -H "$principal" -u test-user:test-password-fixture-only
+check 200 /api/chat -H "$principal" -X POST -H 'Content-Type: application/json' --data '{}'
+for route in /diagnostics /api/diagnostics; do
+  check 401 "$route" -H "$principal"
+  check 401 "$route" -H "$principal" -u test-operator:diagnostics-password-fixture-only
+done
+echo 'Real Nginx authentication smoke passed: 401/200, bcrypt, health, assets, stripped upstream credentials, PDF HEAD and Range 206, and Entra principal enforcement.'

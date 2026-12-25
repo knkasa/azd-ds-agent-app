@@ -21,6 +21,11 @@ param embeddingDimensions int
 param allowedFrontendIpCidr string
 @secure()
 param frontendBasicAuthSecret string
+param frontendAuthMode string
+param entraClientId string
+param entraTenantId string
+@secure()
+param entraClientSecret string
 param diagnosticsEnabled bool
 @secure()
 param diagnosticsBasicAuthSecret string
@@ -169,6 +174,10 @@ module frontend 'modules/container-apps/frontend.bicep' = {
     deploymentId: deploymentId
     imageName: frontendImageName
     frontendBasicAuthSecret: frontendBasicAuthSecret
+    frontendAuthMode: frontendAuthMode
+    entraClientId: entraClientId
+    entraTenantId: entraTenantId
+    entraClientSecret: entraClientSecret
     diagnosticsEnabled: diagnosticsEnabled
     diagnosticsBasicAuthSecret: diagnosticsBasicAuthSecret
     containerMinReplicas: containerMinReplicas

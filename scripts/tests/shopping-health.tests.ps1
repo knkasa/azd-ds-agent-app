@@ -334,6 +334,83 @@
     Assert-ShoppingHealth ($shoppingHealthTest.Messages.Count -eq 1 -and
         $shoppingHealthTest.Messages[0] -ceq 'Application not reachable/healthy yet; check ingress, DNS/proxy connectivity, image revisions and probes.') 'unmarked errors retain only generic retry guidance'
 
+    Reset-ShoppingHealth
+    $shoppingHealthTest.Frontend.containers[0].env += @{ name = 'FRONTEND_AUTH_MODE'; value = 'entra' }
+    Assert-ShoppingHealthRetry
+
+    # Entra mode: one extra configuration-only auth read; Microsoft sign-in replaces the Basic realm.
+    $shoppingHealthAuthQuery = '{enabled:platform.enabled,action:globalValidation.unauthenticatedClientAction,excluded:globalValidation.excludedPaths,clientId:identityProviders.azureActiveDirectory.registration.clientId,secretName:identityProviders.azureActiveDirectory.registration.clientSecretSettingName}'
+    function Invoke-AzJson {
+        param([string[]]$Arguments, [string]$Operation)
+        $shoppingHealthTest.Reads.Add(($Arguments -join '|'))
+        if ($shoppingHealthTest.Reads.Count -le 2) {
+            $shoppingHealthApplication = if ($shoppingHealthTest.Reads.Count -eq 1) { 'backend' } else { 'frontend' }
+            Assert-ShoppingHealthBoundary (($Arguments[0..3] -join '|') -ceq "containerapp|show|--name|synthetic-$shoppingHealthApplication") 'Entra mode keeps the two scoped app reads'
+            return $shoppingHealthTest[$shoppingHealthApplication]
+        }
+        Assert-ShoppingHealthBoundary ($shoppingHealthTest.Reads.Count -eq 3 -and ($Arguments -join '|') -ceq (@('containerapp', 'auth', 'show',
+            '--name', 'synthetic-frontend', '--resource-group', 'synthetic-group', '--subscription', '11111111-2222-3333-4444-555555555555',
+            '--query', $shoppingHealthAuthQuery) -join '|')) 'Entra mode adds one projected auth configuration read and never reads secret values'
+        return $shoppingHealthTest.Auth
+    }
+    function Invoke-WebRequest {
+        [CmdletBinding()]
+        param([string]$Uri, [int]$TimeoutSec, [int]$MaximumRedirection, [switch]$SkipHttpErrorCheck, [string]$UserAgent)
+        $shoppingHealthTest.Requests.Add($Uri)
+        $shoppingHealthPath = $Uri.Substring('https://synthetic-frontend.azurecontainerapps.io'.Length)
+        if ($shoppingHealthPath -ceq '/health') { return @{ StatusCode = 200; Content = "ok`n"; Headers = @{} } }
+        Assert-ShoppingHealthBoundary ($UserAgent -ceq 'ds-app-readiness/1.0' -and $MaximumRedirection -eq 0 -and $SkipHttpErrorCheck.IsPresent -and
+            $PSBoundParameters.ContainsKey('Verbose') -and -not $PSBoundParameters.Verbose) 'Entra protected-path probes use a non-browser agent so sign-in answers with 401, not a redirect'
+        if ($shoppingHealthTest.EntraResponses.ContainsKey($shoppingHealthPath)) { return $shoppingHealthTest.EntraResponses[$shoppingHealthPath] }
+        return @{ StatusCode = 401; Headers = @{ 'WWW-Authenticate' = 'Bearer realm="synthetic-frontend"' } }
+    }
+    function Reset-EntraShoppingHealth {
+        Reset-ShoppingHealth
+        $shoppingHealthTest.Values.FRONTEND_AUTH_MODE = 'entra'
+        $shoppingHealthTest.Values.ENTRA_CLIENT_ID = 'c0000000-0000-0000-0000-000000000001'
+        $shoppingHealthTest.Frontend.containers[0].env = @(@{ name = 'FRONTEND_AUTH_MODE'; value = 'entra' })
+        $shoppingHealthTest.Auth = @{ enabled = $true; action = 'RedirectToLoginPage'; excluded = @('/health')
+            clientId = 'c0000000-0000-0000-0000-000000000001'; secretName = 'microsoft-provider-authentication-secret' }
+        $shoppingHealthTest.EntraResponses = @{}
+    }
+    function Assert-EntraShoppingHealthPass {
+        Assert-DeployedApplications $shoppingHealthTest.Values
+        Assert-ShoppingHealth ($shoppingHealthTest.Reads.Count -eq 3 -and $shoppingHealthTest.Requests.Count -eq ($shoppingHealthTest.ProtectedPaths.Count + 1) -and
+            $shoppingHealthTest.Delays.Count -eq 0 -and $shoppingHealthTest.Messages[0] -like 'Deployment readiness passed.*') 'Entra readiness passes with anonymous health and every other path challenged'
+        Assert-ShoppingHealthPrivate
+    }
+    Reset-EntraShoppingHealth
+    Assert-EntraShoppingHealthPass
+    Reset-EntraShoppingHealth
+    $shoppingHealthTest.EntraResponses['/'] = @{ StatusCode = 302; Headers = @{ Location = 'https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize' } }
+    $shoppingHealthTest.EntraResponses['/api'] = @{ StatusCode = 302; Headers = @{ Location = '/.auth/login/aad?post_login_redirect_uri=/api' } }
+    $shoppingHealthTest.EntraResponses['/api/chat'] = @{ StatusCode = 302; Headers = @{ Location = 'https://synthetic-frontend.azurecontainerapps.io/.auth/login/aad' } }
+    $shoppingHealthTest.EntraResponses['/health/'] = @{ StatusCode = 401; Headers = @{} }
+    Assert-EntraShoppingHealthPass
+    foreach ($shoppingHealthEntraBreak in @(
+        { $shoppingHealthTest.Auth.excluded = @() },
+        { $shoppingHealthTest.Auth.excluded = @('/health', '/api') },
+        { $shoppingHealthTest.Auth.enabled = $false },
+        { $shoppingHealthTest.Auth.action = 'AllowAnonymous' },
+        { $shoppingHealthTest.Auth.clientId = 'c0000000-0000-0000-0000-000000000002' },
+        { $shoppingHealthTest.Auth.secretName = 'other-secret' },
+        { $shoppingHealthTest.Frontend.containers[0].env += @{ name = 'FRONTEND_BASIC_AUTH_SECRET'; secretRef = 'frontend-basic-auth' } },
+        { $shoppingHealthTest.Frontend.containers[0].env = @() },
+        { $shoppingHealthTest.EntraResponses['/api/analysis/jobs'] = @{ StatusCode = 200; Headers = @{} } },
+        { $shoppingHealthTest.EntraResponses['/'] = @{ StatusCode = 302; Headers = @{ Location = 'https://login.example.com/authorize' } } },
+        { $shoppingHealthTest.EntraResponses['/'] = @{ StatusCode = 302; Headers = @{ Location = 'https://other.example.com/.auth/login/aad' } } }
+    )) {
+        Reset-EntraShoppingHealth
+        & $shoppingHealthEntraBreak
+        Assert-ShoppingHealthRetry
+    }
+    Reset-EntraShoppingHealth
+    $shoppingHealthTest.Values.Remove('ENTRA_CLIENT_ID')
+    Assert-ShoppingHealth ((Get-ShoppingHealthFailure) -match 'ENTRA_CLIENT_ID' -and $shoppingHealthTest.Reads.Count -eq 0) 'Entra mode requires its saved client ID before any read'
+    Reset-EntraShoppingHealth
+    $shoppingHealthTest.Values.FRONTEND_AUTH_MODE = 'saml'
+    Assert-ShoppingHealth ((Get-ShoppingHealthFailure) -ceq 'FRONTEND_AUTH_MODE must be basic or entra.') 'unknown frontend auth modes fail closed'
+
     Microsoft.PowerShell.Utility\Write-Host ("Shopping health offline tests: {0} cases; {1} assertions; 0 failures. No external processes, HTTP, secrets or waits." -f
         $shoppingHealthTest.Cases, $shoppingHealthTest.Assertions)
 }

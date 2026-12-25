@@ -33,6 +33,7 @@ $script:deployConfigTestState = @{
             Username = 'synthetic-explicit'; Password = 'synthetic-password-never-use'
             Secret = 'synthetic-explicit:$2b$12$' + ('C' * 53)
         }
+        EntraSecret = 'synthetic-entra-provider-secret-never-use'
     }
 }
 # Independent extension contract: do not derive expected loader/saver keys from
@@ -44,11 +45,12 @@ $deployConfigRuntimeMap = [ordered]@{
     maxPagesPerDocument = 'MAX_PAGES_PER_DOCUMENT'; pdfPreviewEnabled = 'PDF_PREVIEW_ENABLED'
     preserveFoundryProjectAssociation = 'PRESERVE_FOUNDRY_PROJECT_ASSOCIATION'
     additionalStorageIpCidrs = 'ADDITIONAL_STORAGE_IP_CIDRS'
+    frontendAuthMode = 'FRONTEND_AUTH_MODE'
 }
 $deployConfigRuntimeBooleans = @('semanticRankerEnabled', 'pdfPreviewEnabled', 'preserveFoundryProjectAssociation')
 $deployConfigLegacySearchKeys = @('searchSku', 'searchIndexName', 'searchQueryMode', 'semanticRankerEnabled',
     'semanticConfiguration', 'semanticScoreThreshold', 'maxRetrievedDocuments', 'maxPagesPerDocument')
-$deployConfigActiveRuntimeKeys = @('pdfPreviewEnabled', 'preserveFoundryProjectAssociation', 'additionalStorageIpCidrs')
+$deployConfigActiveRuntimeKeys = @('pdfPreviewEnabled', 'preserveFoundryProjectAssociation', 'additionalStorageIpCidrs', 'frontendAuthMode')
 function Assert-DeployConfigTest {
     param([bool]$Condition, [string]$Message)
     if (-not $Condition) { throw "Deployment config assertion failed: $Message" }
@@ -149,6 +151,7 @@ function New-DeployConfigRuntimeDefaults {
         SEARCH_SEMANTIC_CONFIGURATION = 'default-semantic'; SEMANTIC_SCORE_THRESHOLD = '2.0'
         MAX_RETRIEVED_DOCUMENTS = '3'; MAX_PAGES_PER_DOCUMENT = '5'; PDF_PREVIEW_ENABLED = 'false'
         PRESERVE_FOUNDRY_PROJECT_ASSOCIATION = 'false'; ADDITIONAL_STORAGE_IP_CIDRS = ''
+        FRONTEND_AUTH_MODE = 'basic'
     }
 }
 function New-DeployConfigCatalogEntry {
@@ -208,7 +211,7 @@ try {
         Invoke-DeployConfigCase 'ConfigFile mapper extends, but never changes, the legacy ConfigPath map' {
             $deployConfigLegacyMapBefore = ConvertTo-Json $script:ConfigEnvironmentMap -Compress
             $deployConfigExtendedMap = Get-DeploymentFileEnvironmentMap
-            Assert-DeployConfigTest ($script:ConfigEnvironmentMap.Count -eq 19 -and $deployConfigExtendedMap.Count -eq 31) 'ConfigFile includes runtime and CU settings; legacy schema still has nineteen'
+            Assert-DeployConfigTest ($script:ConfigEnvironmentMap.Count -eq 19 -and $deployConfigExtendedMap.Count -eq 32) 'ConfigFile includes runtime and CU settings; legacy schema still has nineteen'
             Assert-DeployConfigTest ($deployConfigExtendedMap.contentUnderstandingModelName -ceq 'CONTENT_UNDERSTANDING_MODEL_NAME' -and
                 $deployConfigExtendedMap.contentUnderstandingModelDeploymentName -ceq 'CONTENT_UNDERSTANDING_MODEL_DEPLOYMENT_NAME') 'CU model settings have exact configuration/environment mappings'
             foreach ($deployConfigMapKey in $script:ConfigEnvironmentMap.Keys) {
@@ -221,7 +224,7 @@ try {
             Assert-DeployConfigTest ((ConvertTo-Json $script:ConfigEnvironmentMap -Compress) -ceq $deployConfigLegacyMapBefore) 'building or changing the extended map never mutates the legacy map'
             Assert-DeployConfigTest ((Get-DeploymentFileEnvironmentMap).searchIndexName -ceq 'AZURE_SEARCH_INDEX_NAME') 'every call returns a fresh extended map'
             $deployConfigActiveMap = Get-DeploymentFileEnvironmentMap -ExcludeLegacySearch
-            Assert-DeployConfigTest ($deployConfigActiveMap.Count -eq 23) 'effective app map excludes all eight obsolete Search settings'
+            Assert-DeployConfigTest ($deployConfigActiveMap.Count -eq 24) 'effective app map excludes all eight obsolete Search settings'
             foreach ($deployConfigLegacyKey in $deployConfigLegacySearchKeys) {
                 Assert-DeployConfigTest (-not $deployConfigActiveMap.Contains($deployConfigLegacyKey) -and $deployConfigExtendedMap.Contains($deployConfigLegacyKey)) 'legacy aliases remain readable but are excluded from app settings'
             }
@@ -793,7 +796,7 @@ finally {
     $deployConfigSource = $deployConfigAst.ParamBlock.Attributes[0].Extent.Text + "`n" + $deployConfigAst.ParamBlock.Extent.Text + "`n" + '$PSScriptRoot = $script:DeploySandboxScriptsRoot' + "`n" + $deployConfigBody
     $deployConfigCheckedAst = [Management.Automation.Language.Parser]::ParseInput($deployConfigSource, [ref]$deployConfigTokens, [ref]$deployConfigParseErrors)
     if ($deployConfigParseErrors.Count) { throw ($deployConfigParseErrors.Message -join '; ') }
-    $deployConfigAllowedCommands = @('Assert-FrontendBasicAuthInput', 'Invoke-FrontendBasicAuthHash', 'Resolve-DeploymentFrontendBasicAuth', 'Read-DeploymentConfig', 'Get-DeploymentFileEnvironmentMap', 'Assert-Command', 'Test-Path', 'Join-Path', 'Get-Content', 'Get-RootPython', 'Invoke-Native', 'Get-AzdBicepToolPath', 'ConvertFrom-Json', 'Get-AzdEnvironments', 'Where-Object', 'Read-RequiredInput', 'Get-AzdValues', 'Read-Host', 'Write-Warning', 'Get-StorageOperatorCidr', 'Assert-PublicEgressCidr', 'Save-ResolvedDeploymentConfig', 'Assert-Operator', 'Invoke-AzJson', 'Invoke-Azd', 'Get-NativeFailureDetail', 'Assert-ProvidersRegistered', 'ConvertTo-Json', 'Test-OwnedResourceGroup', 'Assert-DeploymentPermissions', 'Get-LiveProvisionImageSettings', 'Resolve-ProvisionImageSettings', 'Write-Host', 'Assert-RequestedChatModel', 'Set-AzdValue', 'Invoke-WithFrontendBasicAuth', 'Get-RequiredValue', 'Assert-DeployedApplications', 'Assert-DiagnosticsBasicAuthSecret')
+    $deployConfigAllowedCommands = @('Assert-FrontendBasicAuthInput', 'Invoke-FrontendBasicAuthHash', 'Resolve-DeploymentFrontendBasicAuth', 'Read-DeploymentConfig', 'Get-DeploymentFileEnvironmentMap', 'Assert-Command', 'Test-Path', 'Join-Path', 'Get-Content', 'Get-RootPython', 'Invoke-Native', 'Get-AzdBicepToolPath', 'ConvertFrom-Json', 'Get-AzdEnvironments', 'Where-Object', 'Read-RequiredInput', 'Get-AzdValues', 'Read-Host', 'Write-Warning', 'Get-StorageOperatorCidr', 'Assert-PublicEgressCidr', 'Save-ResolvedDeploymentConfig', 'Assert-Operator', 'Invoke-AzJson', 'Invoke-Azd', 'Get-NativeFailureDetail', 'Assert-ProvidersRegistered', 'ConvertTo-Json', 'Test-OwnedResourceGroup', 'Assert-DeploymentPermissions', 'Get-LiveProvisionImageSettings', 'Resolve-ProvisionImageSettings', 'Write-Host', 'Assert-RequestedChatModel', 'Set-AzdValue', 'Invoke-WithFrontendAuth', 'Initialize-FrontendEntraApplication', 'Set-FrontendEntraRedirectUri', 'Get-RequiredValue', 'Assert-DeployedApplications', 'Assert-DiagnosticsBasicAuthSecret')
     foreach ($deployConfigCommandAst in $deployConfigCheckedAst.FindAll({ param($Node) $Node -is [Management.Automation.Language.CommandAst] }, $true)) {
         if ($deployConfigCommandAst.GetCommandName() -cnotin $deployConfigAllowedCommands -or $deployConfigCommandAst.InvocationOperator -ne [Management.Automation.Language.TokenKind]::Unknown) {
             throw 'Unmocked/dynamic command in deploy body; source details suppressed. Review the offline sandbox.'
@@ -901,14 +904,18 @@ finally {
         $deployConfigShowParameters = @($deployConfigAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'ShowGeneratedCredentials' })
         Assert-DeployConfigTest ($deployConfigShowParameters.Count -eq 0) 'no credential display switch exists'
         Assert-DeployConfigTest ($deployConfigDisplayGuards.Count -eq 0) 'the obsolete early display guard is absent'
-        $deployConfigAuthWrappers = @($deployConfigAst.FindAll({ param($Node) $Node -is [Management.Automation.Language.CommandAst] -and $Node.GetCommandName() -ceq 'Invoke-WithFrontendBasicAuth' }, $true))
+        $deployConfigAuthWrappers = @($deployConfigAst.FindAll({ param($Node) $Node -is [Management.Automation.Language.CommandAst] -and $Node.GetCommandName() -ceq 'Invoke-WithFrontendAuth' }, $true))
         Assert-DeployConfigTest ($deployConfigAuthWrappers.Count -eq 2) 'provision and deploy are the only secure-parameter wrapper calls'
         foreach ($deployConfigAuthWrapper in $deployConfigAuthWrappers) {
             $deployConfigSecretParameters = @($deployConfigAuthWrapper.CommandElements | Where-Object { $_ -is [Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -ceq 'Secret' })
             Assert-DeployConfigTest ($deployConfigSecretParameters.Count -eq 1) 'each wrapper explicitly binds Secret rather than resolving again'
             $deployConfigSecretParameterIndex = [array]::IndexOf(@($deployConfigAuthWrapper.CommandElements), $deployConfigSecretParameters[0])
             Assert-DeployConfigTest ($deployConfigAuthWrapper.CommandElements[$deployConfigSecretParameterIndex + 1].Extent.Text -ceq '$deploymentFrontendSecret' -and $deployConfigResolverCalls[0].Extent.EndOffset -lt $deployConfigAuthWrapper.Extent.StartOffset) 'both wrappers receive the same selected local after resolution'
+            $deployConfigEntraParameters = @($deployConfigAuthWrapper.CommandElements | Where-Object { $_ -is [Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -ceq 'EntraClientSecret' })
+            Assert-DeployConfigTest ($deployConfigEntraParameters.Count -eq 1 -and $deployConfigAuthWrapper.CommandElements[[array]::IndexOf(@($deployConfigAuthWrapper.CommandElements), $deployConfigEntraParameters[0]) + 1].Extent.Text -ceq '$entraClientSecret') 'both wrappers receive the same initialized Entra secret local'
         }
+        $deployConfigEntraSecretAssignments = @($deployConfigAst.FindAll({ param($Node) $Node -is [Management.Automation.Language.AssignmentStatementAst] -and $Node.Left.Extent.Text -ceq '$entraClientSecret' }, $true))
+        Assert-DeployConfigTest ($deployConfigEntraSecretAssignments.Count -eq 2 -and $deployConfigEntraSecretAssignments[0].Right.Extent.Text -ceq '$null' -and $deployConfigEntraSecretAssignments[1].Right.Extent.Text.StartsWith('Initialize-FrontendEntraApplication', [StringComparison]::Ordinal)) 'the Entra secret local is cleared, then set only by the app-registration initializer'
     }
 
     # Review the real auth helpers separately; never import the native hash helper,
@@ -920,7 +927,7 @@ finally {
     $deployConfigAuthHelperAst = [Management.Automation.Language.Parser]::ParseInput(($deployConfigAuthHelperSource -join "`n"), [ref]$deployConfigTokens, [ref]$deployConfigParseErrors)
     if ($deployConfigParseErrors.Count) { throw 'Real auth helpers no longer parse; no sandbox execution was attempted.' }
     foreach ($deployConfigAuthCommand in $deployConfigAuthHelperAst.FindAll({ param($Node) $Node -is [Management.Automation.Language.CommandAst] }, $true)) {
-        if ($deployConfigAuthCommand.GetCommandName() -cnotin @('Assert-FrontendBasicAuthSecret', 'Get-FrontendBasicAuthSecret') -or $deployConfigAuthCommand.InvocationOperator -ne [Management.Automation.Language.TokenKind]::Unknown) { throw 'Unreviewed command in real auth helpers; review the offline sandbox.' }
+        if ($deployConfigAuthCommand.GetCommandName() -cnotin @('Assert-FrontendBasicAuthSecret', 'Get-FrontendBasicAuthSecret', 'Get-FrontendAuthMode') -or $deployConfigAuthCommand.InvocationOperator -ne [Management.Automation.Language.TokenKind]::Unknown) { throw 'Unreviewed command in real auth helpers; review the offline sandbox.' }
     }
     foreach ($deployConfigAuthMethod in $deployConfigAuthHelperAst.FindAll({ param($Node) $Node -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) {
         if ($deployConfigAuthMethod.Extent.Text -cnotin @('$PSBoundParameters.ContainsKey(''Secret'')', '$Values.Contains(''FRONTEND_APP_NAME'')', '[Text.Encoding]::UTF8.GetByteCount($Password)')) { throw 'Unreviewed method in real auth helpers; review the offline sandbox.' }
@@ -941,7 +948,7 @@ finally {
     }
 
     # Reuse real configuration/model/identity and auth helpers, but mock every I/O boundary.
-    $deployConfigHelperSource = @('Get-DeploymentFileEnvironmentMap', 'Read-DeploymentConfig', 'Assert-RequestedChatModel', 'Get-RequiredValue', 'Assert-Operator', 'Test-OwnedResourceGroup', 'Get-StorageOperatorCidr', 'ConvertTo-NormalizedCidr', 'Assert-PublicEgressCidr', 'Test-CidrContains') | ForEach-Object {
+    $deployConfigHelperSource = @('Get-DeploymentFileEnvironmentMap', 'Read-DeploymentConfig', 'Assert-RequestedChatModel', 'Get-RequiredValue', 'Assert-Operator', 'Test-OwnedResourceGroup', 'Get-StorageOperatorCidr', 'ConvertTo-NormalizedCidr', 'Assert-PublicEgressCidr', 'Test-CidrContains', 'Get-FrontendAuthMode') | ForEach-Object {
         $deployConfigImportedName = if ($_ -ceq 'Read-DeploymentConfig') { 'Read-SandboxDeploymentConfig' } else { $_ }
         'function ' + $deployConfigImportedName + " {`n" + (Get-Item -LiteralPath "Function:$_").Definition + "`n}"
     }
@@ -967,6 +974,7 @@ $script:DeploySandboxScriptsRoot = [IO.Path]::Combine($DeploySandboxInput.Root, 
 $script:ConfigEnvironmentMap = $DeploySandboxInput.Map
 $script:AllowedSearchSkus = @('basic', 'standard', 'standard2', 'standard3', 'storage_optimized_l1', 'storage_optimized_l2')
 $script:OwnershipTagName = 'pdf-rag-template'; $script:OwnershipTagValue = 'true'
+$script:AnalysisDataValidationCode = $DeploySandboxInput.AnalysisDataValidationCode
 function Stop-SandboxBoundary {
     param([string]$Message)
     $script:DeploySandboxState.Violations.Add($Message)
@@ -1008,6 +1016,11 @@ function Get-RootPython { Add-SandboxEvent 'python-selection'; return 'NEVER-EXE
 function Invoke-Native {
     param([string]$Command, [string[]]$Arguments, [string]$Operation)
     $baseImport = 'import sys; sys.exit(1) if sys.version_info[:2] != (3, 12) else None; import azure.ai.projects, azure.identity, pydantic_settings'
+    if ($Command -ceq 'NEVER-EXECUTE-PYTHON' -and $Arguments.Count -eq 4 -and $Arguments[0] -ceq '-c' -and
+        $Arguments[1] -ceq $script:AnalysisDataValidationCode -and $Arguments[2] -ceq (Join-Path $script:RepositoryRoot 'apps/backend') -and
+        $Arguments[3] -ceq (Join-Path $script:RepositoryRoot 'sample-data')) {
+        Add-SandboxEvent 'analysis-data-preflight'; return @{ ExitCode = 0; Output = 'fact_sales: 5000 rows, 5 columns' }
+    }
     if ($Command -cne 'NEVER-EXECUTE-PYTHON' -or $Arguments.Count -ne 2 -or $Arguments[0] -cne '-c' -or $Arguments[1] -cne $baseImport) { Stop-SandboxBoundary 'unexpected native operation, PDF dependency or AI call; no process can be started' }
     Add-SandboxEvent 'native-preflight'; return @{ ExitCode = 0; Output = '' }
 }
@@ -1134,14 +1147,37 @@ function Set-AzdValue {
     Add-SandboxEvent "env-set:$Name"
     $script:DeploySandboxState.Writes[$Name] = $Value
 }
-function Invoke-WithFrontendBasicAuth {
-    param($Values, [scriptblock]$Action, [string]$Secret)
-    if (-not $PSBoundParameters.ContainsKey('Secret') -or $Secret -cnotin @($script:DeploySandboxState.Input.AuthFixtures.CallerSecret, $script:DeploySandboxState.Input.AuthFixtures.RecoveredSecret, $script:DeploySandboxState.Input.AuthFixtures.Explicit.Secret)) { Stop-SandboxBoundary 'wrapper requires an explicit selected fixture secret' }
+function Invoke-WithFrontendAuth {
+    param($Values, [scriptblock]$Action, [string]$Secret, [string]$EntraClientSecret)
+    if ($Values.FRONTEND_AUTH_MODE -ceq 'entra') {
+        if ($EntraClientSecret -cne $script:DeploySandboxState.Input.AuthFixtures.EntraSecret -or -not [string]::IsNullOrEmpty($Secret)) { Stop-SandboxBoundary 'Entra wrapper requires only the initialized Entra fixture secret, never a Basic hash' }
+        $selectedSecret = $EntraClientSecret
+    }
+    else {
+        if (-not $PSBoundParameters.ContainsKey('Secret') -or $Secret -cnotin @($script:DeploySandboxState.Input.AuthFixtures.CallerSecret, $script:DeploySandboxState.Input.AuthFixtures.RecoveredSecret, $script:DeploySandboxState.Input.AuthFixtures.Explicit.Secret) -or -not [string]::IsNullOrEmpty($EntraClientSecret)) { Stop-SandboxBoundary 'wrapper requires an explicit selected fixture secret' }
+        $selectedSecret = $Secret
+    }
     Add-SandboxEvent 'auth-wrapper'
-    $script:DeploySandboxState.AuthCalls.Add(@{ Secret = $Secret; Values = $Values.Clone() })
-    $script:DeploySandboxState.ActiveSecret = $Secret
+    $script:DeploySandboxState.AuthCalls.Add(@{ Secret = $selectedSecret; Values = $Values.Clone() })
+    $script:DeploySandboxState.ActiveSecret = $selectedSecret
     try { & $Action }
     finally { $script:DeploySandboxState.ActiveSecret = '' }
+}
+function Initialize-FrontendEntraApplication {
+    param([string]$EnvironmentName, [System.Collections.IDictionary]$Values)
+    if ($EnvironmentName -cne $script:DeploySandboxState.Input.ExpectedEnvironment -or $Values.FRONTEND_AUTH_MODE -cne 'entra') { Stop-SandboxBoundary 'Entra app registration only for the selected Entra-mode environment' }
+    Add-SandboxEvent 'entra-app'
+    if ($Values.Contains('ENTRA_CLIENT_ID')) { Add-SandboxEvent ('entra-app-reuse:' + $Values.ENTRA_CLIENT_ID) }
+    $Values.ENTRA_CLIENT_ID = 'c0000000-0000-0000-0000-000000000001'
+    $Values.ENTRA_TENANT_ID = $Values.AZURE_TENANT_ID
+    $script:DeploySandboxState.Writes['ENTRA_CLIENT_ID'] = $Values.ENTRA_CLIENT_ID
+    $script:DeploySandboxState.Writes['ENTRA_TENANT_ID'] = $Values.ENTRA_TENANT_ID
+    return $script:DeploySandboxState.Input.AuthFixtures.EntraSecret
+}
+function Set-FrontendEntraRedirectUri {
+    param([System.Collections.IDictionary]$Values)
+    if ($Values.FRONTEND_AUTH_MODE -cne 'entra' -or $Values.ENTRA_CLIENT_ID -cne 'c0000000-0000-0000-0000-000000000001') { Stop-SandboxBoundary 'callback registration only for the initialized Entra app' }
+    Add-SandboxEvent 'entra-redirect'
 }
 function Invoke-TestUpload { Stop-SandboxBoundary 'PDF upload child is forbidden' }
 function Invoke-TestConfigure { Stop-SandboxBoundary 'Search/CU configuration child is forbidden' }
@@ -1193,10 +1229,10 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
                 'apps/backend/src/clients.py', 'apps/backend/Dockerfile.preview', 'apps/backend/requirements.txt',
                 'apps/backend/src/preview.py', 'apps/backend/src/service_agent.py', 'apps/backend/src/service_mcp.py',
                 'apps/backend/src/service_catalog.py', 'apps/backend/src/analysis_worker.py',
-                'sample-data/dim_dates.csv', 'sample-data/dim_products.csv', 'sample-data/fact_sales.csv',
-                'sample-data/powerbi_test_ontology_filled.json', '.dockerignore',
+                'sample-data/ontology.json', '.dockerignore',
                 'apps/frontend/Dockerfile', 'apps/frontend/package-lock.json'
             )
+            AnalysisDataValidationCode = $script:AnalysisDataValidationCode
             AzureYaml = [IO.File]::ReadAllText((Join-Path $deployConfigTestRoot 'azure.yaml'))
             LiveImages = @{ FRONTEND_APP_NAME = 'ca-frontend-live'; SERVICE_BACKEND_IMAGE_NAME = 'owned.azurecr.io/backend:ready'; SERVICE_FRONTEND_IMAGE_NAME = 'owned.azurecr.io/frontend:ready' }
         }
@@ -1240,7 +1276,7 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
             Assert-DeployConfigTest (-not $deployConfigCapturedWrites.Contains($deployConfigFixtureSecret) -and -not $deployConfigCapturedWrites.Contains($deployConfigFixtureHash)) 'neither the full secret nor its hash enters resolved snapshots, azd values/arguments or either stage values map'
             Assert-DeployConfigTest (-not $deployConfigCapturedOutput.Contains($deployConfigFixtureSecret) -and -not $deployConfigCapturedOutput.Contains($deployConfigFixtureHash)) 'neither terminal capture nor sanitized failure contains the full secret or its hash alone'
         }
-        foreach ($deployConfigPlainFixture in @($script:deployConfigTestState.AuthFixtures.Explicit.Username, $script:deployConfigTestState.AuthFixtures.Explicit.Password, $script:deployConfigTestState.AuthFixtures.InvalidEnvironmentSecret)) {
+        foreach ($deployConfigPlainFixture in @($script:deployConfigTestState.AuthFixtures.Explicit.Username, $script:deployConfigTestState.AuthFixtures.Explicit.Password, $script:deployConfigTestState.AuthFixtures.InvalidEnvironmentSecret, $script:deployConfigTestState.AuthFixtures.EntraSecret)) {
             Assert-DeployConfigTest (-not $deployConfigCapturedWrites.Contains($deployConfigPlainFixture)) 'no plaintext fixture enters config-loader overrides, resolved snapshots, logs or azd writes'
             Assert-DeployConfigTest (-not $deployConfigCapturedOutput.Contains($deployConfigPlainFixture)) 'success, failure and final output never display a credential fixture'
         }
@@ -1345,6 +1381,69 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
             $deployConfigLegacyName = if ($deployConfigLegacyKey -ceq 'searchSku') { 'SEARCH_SKU' } else { $deployConfigRuntimeMap[$deployConfigLegacyKey] }
             Assert-DeployConfigTest (-not $deployConfigResult.Writes.ContainsKey($deployConfigLegacyName) -and -not $deployConfigResult.Saves[0].Values.ContainsKey($deployConfigLegacyName)) 'new deployments neither default nor persist Search settings'
         }
+    }
+    Invoke-DeployConfigCase 'Entra mode deploys without Basic credentials and hands only the Entra secret to provision/deploy' {
+        $deployConfigSandboxInput = New-DeploySandboxInput
+        $deployConfigSandboxInput.Fixture.frontendAuthMode = 'entra'
+        $deployConfigSandboxInput.Json = ConvertTo-Json $deployConfigSandboxInput.Fixture
+        $deployConfigResult = Invoke-DeploySandbox $deployConfigSandboxInput
+        Assert-DeploySandboxSuccess $deployConfigResult -ExpectedSecret $deployConfigSandboxInput.AuthFixtures.EntraSecret
+        Assert-DeployConfigTest ($deployConfigResult.Events -cnotcontains 'secret-validation' -and $deployConfigResult.Events -cnotcontains 'secret-recovery' -and $deployConfigResult.HashCalls -eq 0) 'Entra mode never validates, recovers or hashes a Basic credential'
+        $deployConfigEntraEvents = @($deployConfigResult.Events)
+        Assert-DeployConfigTest ([array]::IndexOf($deployConfigEntraEvents, 'resolved-save') -lt [array]::IndexOf($deployConfigEntraEvents, 'entra-app') -and
+            [array]::IndexOf($deployConfigEntraEvents, 'env-set:FRONTEND_AUTH_MODE') -lt [array]::IndexOf($deployConfigEntraEvents, 'entra-app') -and
+            [array]::IndexOf($deployConfigEntraEvents, 'entra-app') -lt [array]::IndexOf($deployConfigEntraEvents, 'provision') -and
+            [array]::IndexOf($deployConfigEntraEvents, 'provision') -lt [array]::IndexOf($deployConfigEntraEvents, 'entra-redirect') -and
+            [array]::IndexOf($deployConfigEntraEvents, 'entra-redirect') -lt [array]::IndexOf($deployConfigEntraEvents, 'deploy')) 'app registration follows saved settings and precedes provision; the callback is registered before app deployment'
+        Assert-DeployConfigTest ($deployConfigResult.Writes.FRONTEND_AUTH_MODE -ceq 'entra' -and $deployConfigResult.Saves[0].Values.FRONTEND_AUTH_MODE -ceq 'entra' -and $deployConfigResult.Writes.ENTRA_CLIENT_ID -ceq 'c0000000-0000-0000-0000-000000000001') 'Entra mode and app ID persist for retries; the secret does not'
+        Assert-DeployConfigTest (@($deployConfigResult.HostMessages | Where-Object { $_ -like '*Entra ID sign-in (this tenant) is required*' }).Count -eq 1 -and
+            @($deployConfigResult.HostMessages | Where-Object { $_ -like '*az ad app delete --id c0000000-0000-0000-0000-000000000001*' }).Count -eq 1) 'operator sees the access mode and the out-of-group app cleanup command'
+    }
+    Invoke-DeployConfigCase 'Entra mode rejects Username/Password before any write' {
+        $deployConfigSandboxInput = New-DeploySandboxInput
+        $deployConfigSandboxInput.Fixture.frontendAuthMode = 'entra'
+        $deployConfigSandboxInput.Json = ConvertTo-Json $deployConfigSandboxInput.Fixture
+        $deployConfigSandboxInput.Parameters.Username = $deployConfigSandboxInput.AuthFixtures.Explicit.Username
+        $deployConfigSandboxInput.Parameters.Password = $deployConfigSandboxInput.AuthFixtures.Explicit.Password
+        $deployConfigResult = Invoke-DeploySandbox $deployConfigSandboxInput
+        Assert-DeployConfigTest ($deployConfigResult.Error -match 'FrontendAuthMode entra uses Entra ID sign-in\. Omit -Username and -Password') 'Basic credentials are rejected rather than silently ignored'
+        Assert-DeploySandboxNoWrites $deployConfigResult
+        Assert-DeployConfigTest ($deployConfigResult.Events -cnotcontains 'entra-app') 'no app registration is created after rejection'
+    }
+    Invoke-DeployConfigCase 'unknown FrontendAuthMode fails before any write' {
+        $deployConfigSandboxInput = New-DeploySandboxInput
+        $deployConfigSandboxInput.Fixture.frontendAuthMode = 'saml'
+        $deployConfigSandboxInput.Json = ConvertTo-Json $deployConfigSandboxInput.Fixture
+        $deployConfigResult = Invoke-DeploySandbox $deployConfigSandboxInput
+        Assert-DeployConfigTest ($deployConfigResult.Error -ceq 'FrontendAuthMode must be basic or entra.') 'only basic or entra are accepted'
+        Assert-DeploySandboxNoWrites $deployConfigResult
+    }
+    Invoke-DeployConfigCase 'existing Entra-mode environment cannot be switched back to Basic' {
+        $deployConfigSandboxInput = New-DeploySandboxInput
+        $deployConfigSandboxInput.Fixture.frontendAuthMode = 'basic'
+        $deployConfigSandboxInput.Json = ConvertTo-Json $deployConfigSandboxInput.Fixture
+        $deployConfigSandboxInput.Environments = @(@{ Name = 'fixed-env'; IsDefault = $false })
+        $deployConfigSandboxInput.Retained = @{ FRONTEND_AUTH_MODE = 'entra' }
+        $deployConfigResult = Invoke-DeploySandbox $deployConfigSandboxInput
+        Assert-DeployConfigTest ($deployConfigResult.Error -match 'Switching it back to Basic authentication is not supported') 'Entra environments are never silently downgraded to the shared Basic login'
+        Assert-DeploySandboxNoWrites $deployConfigResult
+        Assert-DeployConfigTest ($deployConfigResult.RecoveryCalls.Count -eq 0) 'no Basic secret recovery is attempted for Entra-mode environments'
+    }
+    Invoke-DeployConfigCase 'retained Entra mode is kept when the ConfigFile omits FrontendAuthMode' {
+        $deployConfigSandboxInput = New-DeploySandboxInput
+        $deployConfigSandboxInput.Environments = @(@{ Name = 'fixed-env'; IsDefault = $false })
+        $deployConfigSandboxInput.Retained = @{ FRONTEND_AUTH_MODE = 'entra'; ENTRA_CLIENT_ID = 'c0000000-0000-0000-0000-000000000001'; ENTRA_TENANT_ID = '99999999-8888-7777-6666-555555555555' }
+        $deployConfigResult = Invoke-DeploySandbox $deployConfigSandboxInput
+        Assert-DeploySandboxSuccess $deployConfigResult -ExpectedSecret $deployConfigSandboxInput.AuthFixtures.EntraSecret
+        Assert-DeployConfigTest ($deployConfigResult.Writes.FRONTEND_AUTH_MODE -ceq 'entra' -and $deployConfigResult.RecoveryCalls.Count -eq 0) 'retries stay in Entra mode without Basic secret recovery'
+        Assert-DeployConfigTest ($deployConfigResult.Events -ccontains 'entra-app-reuse:c0000000-0000-0000-0000-000000000001') 'reruns hand the saved app registration ID to the initializer so no second registration is created'
+    }
+    Invoke-DeployConfigCase 'a new Entra environment starts without a saved app registration ID' {
+        $deployConfigSandboxInput = New-DeploySandboxInput
+        $deployConfigSandboxInput.Fixture.frontendAuthMode = 'entra'
+        $deployConfigSandboxInput.Json = ConvertTo-Json $deployConfigSandboxInput.Fixture
+        $deployConfigResult = Invoke-DeploySandbox $deployConfigSandboxInput
+        Assert-DeployConfigTest ([string]::IsNullOrEmpty($deployConfigResult.Error) -and @($deployConfigResult.Events | Where-Object { $_ -clike 'entra-app-reuse:*' }).Count -eq 0) 'only a retained ID is reused'
     }
     foreach ($deployConfigEmptyTagGroup in @('no-group', 'absent-tags', 'null-tags', 'empty-tags')) {
         Invoke-DeployConfigCase "empty tags are recomputed safely with stale retained transport: $deployConfigEmptyTagGroup" {
@@ -1516,6 +1615,10 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
         $deployConfigCheckedFiles = @($deployConfigResult.Events | Where-Object { $_.StartsWith('file:', [StringComparison]::Ordinal) } | ForEach-Object { $_.Substring(5) })
         Assert-DeployConfigTest (($deployConfigCheckedFiles -join '|') -ceq ($deployConfigSandboxInput.RequiredFiles -join '|')) 'all and only the independent shopping build file contract is checked, exactly once'
         Assert-DeployConfigTest (@($deployConfigResult.Events | Where-Object { $_ -ceq 'native-preflight' }).Count -eq 1) 'only the retained Python SDK import check occurs, never pypdf or a paid AI probe'
+        $deployConfigDataIndex = $deployConfigResult.Events.IndexOf('analysis-data-preflight')
+        Assert-DeployConfigTest (@($deployConfigResult.Events | Where-Object { $_ -ceq 'analysis-data-preflight' }).Count -eq 1 -and
+            $deployConfigDataIndex -gt $deployConfigResult.Events.IndexOf('native-preflight') -and $deployConfigDataIndex -lt $deployConfigResult.Events.IndexOf('env-list')) 'ontology/CSV validation runs once, after the SDK check and before any Azure read'
+        Assert-DeployConfigTest (@($deployConfigResult.HostMessages | Where-Object { $_ -match 'Validated analysis data:\s+fact_sales: 5000 rows' }).Count -eq 1) 'validated table summary is shown'
     }
     foreach ($deployConfigRequiredShoppingFile in (New-DeploySandboxInput).RequiredFiles) {
         Invoke-DeployConfigCase "missing shopping build file $deployConfigRequiredShoppingFile stops before provisioning" {
@@ -1527,9 +1630,9 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
             Assert-DeploySandboxNoWrites $deployConfigResult
         }
     }
-    Invoke-DeployConfigCase 'exact documented ConfigFile username password command completes with mocks only' {
+    Invoke-DeployConfigCase 'exact documented ConfigFile command deploys with Entra ID and no username/password using mocks only' {
         $deployConfigSandboxInput = New-DeploySandboxInput
-        $deployConfigSandboxInput.Parameters = @{ ConfigFile = './config/deploy.json'; Username = $deployConfigSandboxInput.AuthFixtures.Explicit.Username; Password = $deployConfigSandboxInput.AuthFixtures.Explicit.Password }
+        $deployConfigSandboxInput.Parameters = @{ ConfigFile = './config/deploy.json' }
         $deployConfigSandboxInput.HasSecret = $false
         $deployConfigSandboxInput.Fixture = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $deployConfigTestRoot 'config/deploy.json'))) -AsHashtable
         # Preserve the actual sample payload except its target identity: scoped
@@ -1541,8 +1644,8 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
         $deployConfigSandboxInput.Fixture.DeploymentId = 'tg-1234abcd'
         $deployConfigSandboxInput.Json = ConvertTo-Json $deployConfigSandboxInput.Fixture
         $deployConfigResult = Invoke-DeploySandbox $deployConfigSandboxInput
-        Assert-DeploySandboxSuccess $deployConfigResult -ExpectedSecret $deployConfigSandboxInput.AuthFixtures.Explicit.Secret
-        Assert-DeploySandboxExplicitOnce $deployConfigResult
+        Assert-DeploySandboxSuccess $deployConfigResult -ExpectedSecret $deployConfigSandboxInput.AuthFixtures.EntraSecret
+        Assert-DeployConfigTest ($deployConfigResult.HashCalls -eq 0 -and $deployConfigResult.RecoveryCalls.Count -eq 0 -and $deployConfigResult.Writes.FRONTEND_AUTH_MODE -ceq 'entra') 'the repository sample selects Entra mode and needs no Basic credential'
         $deployConfigExpectedAzdCommands = @(
             'auth|login|--check-status|--no-prompt',
             "env|new|fixed-env|--subscription|$($deployConfigSandboxInput.Subscription)|--location|japaneast|--no-prompt",
@@ -1903,6 +2006,7 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
             SEARCH_SEMANTIC_CONFIGURATION = 'custom-semantic'; SEMANTIC_SCORE_THRESHOLD = '3.25'
             MAX_RETRIEVED_DOCUMENTS = '9'; MAX_PAGES_PER_DOCUMENT = '7'; PDF_PREVIEW_ENABLED = 'True'
             PRESERVE_FOUNDRY_PROJECT_ASSOCIATION = 'True'; ADDITIONAL_STORAGE_IP_CIDRS = '8.8.8.0/24,1.1.1.1/32'
+            FRONTEND_AUTH_MODE = 'basic'
         }
         $deployConfigRetainedInput = New-DeploySandboxInput
         $deployConfigRetainedInput.Environments = @(@{ Name = 'fixed-env'; IsDefault = $false })
@@ -2390,7 +2494,7 @@ catch { $deploySandboxFailure = $_.Exception.Message; $deploySandboxFailurePosit
             }
         }
     }
-    foreach ($deployConfigFailureCase in @('ci-missing-secret', 'ci-missing-secret-registration-approved', 'model-unavailable', 'catalog-read', 'groups-read', 'auth-check', 'native-preflight', 'env-new', 'provision', 'deploy', 'health', 'empty-config', 'both-config-modes', 'restricted-no-cidr', 'invalid-capacity', 'target-pin', 'deployment-id')) {
+    foreach ($deployConfigFailureCase in @('ci-missing-secret', 'ci-missing-secret-registration-approved', 'model-unavailable', 'catalog-read', 'groups-read', 'auth-check', 'native-preflight', 'analysis-data-preflight', 'env-new', 'provision', 'deploy', 'health', 'empty-config', 'both-config-modes', 'restricted-no-cidr', 'invalid-capacity', 'target-pin', 'deployment-id')) {
         Invoke-DeployConfigCase "mocked orchestration fails closed: $deployConfigFailureCase" {
             $deployConfigSandboxInput = New-DeploySandboxInput
             $deployConfigExpectedFailure = 'Synthetic failure at ' + [regex]::Escape($deployConfigFailureCase)

@@ -49,7 +49,8 @@ export function createClientErrorReporter() {
           credentials: 'same-origin',
           cache: 'no-store',
           redirect: 'error',
-          referrerPolicy: 'no-referrer',
+          // Same-origin Referer lets Entra sign-in's CSRF check accept cookie-authenticated POSTs.
+          referrerPolicy: 'same-origin',
         }).then(response => {
           try { if (response.status === 429) rateLimited = true; } catch { /* Ignore malformed responses. */ }
           finish();

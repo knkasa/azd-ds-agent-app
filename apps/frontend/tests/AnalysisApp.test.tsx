@@ -45,15 +45,15 @@ it('keeps only the exploration example and leaves its join to the ontology', asy
   expect(startAnalysis).not.toHaveBeenCalled();
   expect(screen.getByRole('textbox', { name: '分析したい内容' }))
     .toHaveProperty('value', expect.stringContaining('bnlearn'));
-  expect(screen.getByText(/合成データから実際の因果関係は断定できません/)).toBeVisible();
+  expect(screen.getByText(/観測データだけから実際の因果関係は断定できません/)).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '分析する' }));
   await screen.findByText(completed.reply);
   expect(startAnalysis).toHaveBeenCalledTimes(1);
   const prompt = vi.mocked(startAnalysis).mock.calls[0][0];
   expect(prompt).not.toContain('dim_productsとfact_salesをProductIDで結合し');
-  expect(prompt).toContain('Category、Price、Quantity、TotalRevenueを使用してください。');
+  expect(prompt).not.toMatch(/Category|TotalRevenue|売上|合成データ/);
+  expect(prompt).toContain('分析に適した列を5〜6個選び');
   expect(prompt).toContain('条件付き確率');
-  expect(prompt).toContain('合成データ');
   expect(screen.getByRole('textbox', { name: '分析したい内容' })).toHaveValue(prompt);
 });
 
@@ -62,10 +62,11 @@ it('places the table-preview example first and fills it as written', () => {
   const label = 'どういった表データがあるか一部見せて';
   const examples = screen.getByRole('button', { name: label }).parentElement!;
   expect(examples.querySelector('button')).toHaveTextContent(label);
+  expect(examples.textContent).not.toMatch(/売上|商品/);
   fireEvent.click(screen.getByRole('button', { name: label }));
   expect(screen.getByRole('textbox', { name: '分析したい内容' })).toHaveValue(label);
-  fireEvent.click(screen.getByRole('button', { name: '売上の異常値を調べて' }));
-  expect(screen.getByRole('textbox', { name: '分析したい内容' })).toHaveValue('売上の異常値を調べて');
+  fireEvent.click(screen.getByRole('button', { name: '数値列の外れ値を調べて' }));
+  expect(screen.getByRole('textbox', { name: '分析したい内容' })).toHaveValue('数値列の外れ値を調べて');
   expect(startAnalysis).not.toHaveBeenCalled();
 });
 

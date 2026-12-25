@@ -32,24 +32,18 @@ NGINX_BACKEND_HOST="${BACKEND_ORIGIN#https://}"
 NGINX_BACKEND_HOST="${NGINX_BACKEND_HOST%%:*}"
 export NGINX_BACKEND_ORIGIN NGINX_BACKEND_HOST NGINX_RESOLVER
 
-auth_cr="$(printf '\r')"
-case "${FRONTEND_BASIC_AUTH_SECRET:-}" in
-  *"$auth_cr"*)
-    echo "FRONTEND_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
+# basic: Nginx shared Basic login. entra: Container Apps Entra ID authentication
+# in front of Nginx; Nginx then requires its injected principal header instead.
+NGINX_FRONTEND_AUTH_MODE="${FRONTEND_AUTH_MODE:-basic}"
+case "$NGINX_FRONTEND_AUTH_MODE" in
+  basic) NGINX_APP_AUTH_REALM="Knowledge Assistant" ;;
+  entra) NGINX_APP_AUTH_REALM="off" ;;
+  *)
+    echo "FRONTEND_AUTH_MODE must be basic or entra." >&2
     exit 1
     ;;
 esac
-unset auth_cr
-
-if ! printf '%s\n' "${FRONTEND_BASIC_AUTH_SECRET:-}" | awk -F: '
-  NR == 1 && NF == 2 && length($1) >= 1 && length($1) <= 64 &&
-  $1 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && length($2) == 60 &&
-  ($2 ~ /^\$2[by]\$12\$/) && substr($2, 8) ~ /^[.\/A-Za-z0-9]+$/ { valid = 1 }
-  END { exit !(valid && NR == 1) }
-'; then
-  echo "FRONTEND_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
-  exit 1
-fi
+export NGINX_FRONTEND_AUTH_MODE NGINX_APP_AUTH_REALM
 
 umask 077
 auth_directory=/tmp/nginx-auth
@@ -57,38 +51,74 @@ if [ -L "$auth_directory" ]; then
   echo "Authentication directory must not be a symbolic link." >&2
   exit 1
 fi
-mkdir -p "$auth_directory"
-chmod 700 "$auth_directory"
-auth_temporary="$(mktemp "$auth_directory/users.XXXXXX")"
-printf '%s\n' "$FRONTEND_BASIC_AUTH_SECRET" > "$auth_temporary"
-chmod 600 "$auth_temporary"
-mv -f "$auth_temporary" "$auth_directory/users"
 
-diagnostics_secret="${DIAGNOSTICS_BASIC_AUTH_SECRET:-}"
-if [ "${DIAGNOSTICS_ENABLED:-false}" = "true" ]; then
-  if ! printf '%s\n' "$diagnostics_secret" | awk -F: '
+if [ "$NGINX_FRONTEND_AUTH_MODE" = "entra" ]; then
+  if [ "${DIAGNOSTICS_ENABLED:-false}" = "true" ]; then
+    echo "Diagnostics Basic authentication is not supported with FRONTEND_AUTH_MODE=entra." >&2
+    exit 1
+  fi
+  # Empty files deny every Basic login if a realm is ever re-enabled.
+  mkdir -p "$auth_directory"
+  chmod 700 "$auth_directory"
+  for auth_file in users diagnostics assets; do
+    auth_temporary="$(mktemp "$auth_directory/$auth_file.XXXXXX")"
+    chmod 600 "$auth_temporary"
+    mv -f "$auth_temporary" "$auth_directory/$auth_file"
+  done
+  unset FRONTEND_BASIC_AUTH_SECRET DIAGNOSTICS_BASIC_AUTH_SECRET auth_file auth_temporary auth_directory
+else
+  auth_cr="$(printf '\r')"
+  case "${FRONTEND_BASIC_AUTH_SECRET:-}" in
+    *"$auth_cr"*)
+      echo "FRONTEND_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
+      exit 1
+      ;;
+  esac
+  unset auth_cr
+
+  if ! printf '%s\n' "${FRONTEND_BASIC_AUTH_SECRET:-}" | awk -F: '
     NR == 1 && NF == 2 && length($1) >= 1 && length($1) <= 64 &&
     $1 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && length($2) == 60 &&
     ($2 ~ /^\$2[by]\$12\$/) && substr($2, 8) ~ /^[.\/A-Za-z0-9]+$/ { valid = 1 }
     END { exit !(valid && NR == 1) }
   '; then
-    echo "DIAGNOSTICS_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
+    echo "FRONTEND_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
     exit 1
   fi
-  if [ "${diagnostics_secret%%:*}" = "${FRONTEND_BASIC_AUTH_SECRET%%:*}" ]; then
-    echo "Diagnostics and application usernames must be different." >&2
-    exit 1
+
+  mkdir -p "$auth_directory"
+  chmod 700 "$auth_directory"
+  auth_temporary="$(mktemp "$auth_directory/users.XXXXXX")"
+  printf '%s\n' "$FRONTEND_BASIC_AUTH_SECRET" > "$auth_temporary"
+  chmod 600 "$auth_temporary"
+  mv -f "$auth_temporary" "$auth_directory/users"
+
+  diagnostics_secret="${DIAGNOSTICS_BASIC_AUTH_SECRET:-}"
+  if [ "${DIAGNOSTICS_ENABLED:-false}" = "true" ]; then
+    if ! printf '%s\n' "$diagnostics_secret" | awk -F: '
+      NR == 1 && NF == 2 && length($1) >= 1 && length($1) <= 64 &&
+      $1 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && length($2) == 60 &&
+      ($2 ~ /^\$2[by]\$12\$/) && substr($2, 8) ~ /^[.\/A-Za-z0-9]+$/ { valid = 1 }
+      END { exit !(valid && NR == 1) }
+    '; then
+      echo "DIAGNOSTICS_BASIC_AUTH_SECRET must contain one valid user and bcrypt cost-12 hash." >&2
+      exit 1
+    fi
+    if [ "${diagnostics_secret%%:*}" = "${FRONTEND_BASIC_AUTH_SECRET%%:*}" ]; then
+      echo "Diagnostics and application usernames must be different." >&2
+      exit 1
+    fi
+  else
+    diagnostics_secret=""
   fi
-else
-  diagnostics_secret=""
+  auth_temporary="$(mktemp "$auth_directory/diagnostics.XXXXXX")"
+  if [ -n "$diagnostics_secret" ]; then printf '%s\n' "$diagnostics_secret" > "$auth_temporary"; fi
+  chmod 600 "$auth_temporary"
+  mv -f "$auth_temporary" "$auth_directory/diagnostics"
+  auth_temporary="$(mktemp "$auth_directory/assets.XXXXXX")"
+  printf '%s\n' "$FRONTEND_BASIC_AUTH_SECRET" > "$auth_temporary"
+  if [ -n "$diagnostics_secret" ]; then printf '%s\n' "$diagnostics_secret" >> "$auth_temporary"; fi
+  chmod 600 "$auth_temporary"
+  mv -f "$auth_temporary" "$auth_directory/assets"
+  unset FRONTEND_BASIC_AUTH_SECRET DIAGNOSTICS_BASIC_AUTH_SECRET diagnostics_secret auth_temporary auth_directory
 fi
-auth_temporary="$(mktemp "$auth_directory/diagnostics.XXXXXX")"
-if [ -n "$diagnostics_secret" ]; then printf '%s\n' "$diagnostics_secret" > "$auth_temporary"; fi
-chmod 600 "$auth_temporary"
-mv -f "$auth_temporary" "$auth_directory/diagnostics"
-auth_temporary="$(mktemp "$auth_directory/assets.XXXXXX")"
-printf '%s\n' "$FRONTEND_BASIC_AUTH_SECRET" > "$auth_temporary"
-if [ -n "$diagnostics_secret" ]; then printf '%s\n' "$diagnostics_secret" >> "$auth_temporary"; fi
-chmod 600 "$auth_temporary"
-mv -f "$auth_temporary" "$auth_directory/assets"
-unset FRONTEND_BASIC_AUTH_SECRET DIAGNOSTICS_BASIC_AUTH_SECRET diagnostics_secret auth_temporary auth_directory

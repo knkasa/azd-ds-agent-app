@@ -22,7 +22,7 @@ describe('privacy-safe client reports', () => {
     expect(JSON.parse(options!.body as string)).toEqual({
       event: 'operation_failed', operation: 'chat', reference_id: reference, request_id: requestId,
     });
-    expect(options).toMatchObject({ method: 'POST', credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer' });
+    expect(options).toMatchObject({ method: 'POST', credentials: 'same-origin', redirect: 'error', referrerPolicy: 'same-origin' });
     await vi.advanceTimersByTimeAsync(10_001);
     report('operation_failed', 'preview', 'https://secret/?token=SECRET', failure.message);
     expect(JSON.parse(vi.mocked(fetch).mock.calls[1][1]!.body as string)).not.toHaveProperty('request_id');

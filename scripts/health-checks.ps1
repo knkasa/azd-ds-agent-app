@@ -25,6 +25,8 @@ function Assert-DeployedApplications {
     $group = Get-RequiredValue $Values 'AZURE_RESOURCE_GROUP'
     $backendName = Get-RequiredValue $Values 'BACKEND_APP_NAME'
     $frontendName = Get-RequiredValue $Values 'FRONTEND_APP_NAME'
+    $entraMode = (Get-FrontendAuthMode $Values) -ceq 'entra'
+    $entraClientId = if ($entraMode) { Get-RequiredValue $Values 'ENTRA_CLIENT_ID' } else { '' }
     $deadline = [DateTimeOffset]::UtcNow.AddMinutes(10)
     do {
         try {
@@ -69,17 +71,47 @@ function Assert-DeployedApplications {
                 '--query', '{state:properties.provisioningState,ready:properties.latestReadyRevisionName,latest:properties.latestRevisionName,containers:properties.template.containers}') -Operation 'Read authenticated frontend revision/probe state'
             $frontendContainers = @($app.containers | Where-Object {
                 $authEnv = @($_.env | Where-Object { $_.name -ieq 'FRONTEND_BASIC_AUTH_SECRET' })
+                $modeEnv = @($_.env | Where-Object { $_.name -ieq 'FRONTEND_AUTH_MODE' })
+                $authContract = if ($entraMode) {
+                    $authEnv.Count -eq 0 -and $modeEnv.Count -eq 1 -and $modeEnv[0].name -ceq 'FRONTEND_AUTH_MODE' -and
+                        $modeEnv[0]['value'] -ceq 'entra' -and -not $modeEnv[0]['secretRef']
+                }
+                else {
+                    $modeEnv.Count -eq 0 -and $authEnv.Count -eq 1 -and $authEnv[0].name -ceq 'FRONTEND_BASIC_AUTH_SECRET' -and
+                        $authEnv[0]['secretRef'] -ceq 'frontend-basic-auth' -and -not $authEnv[0]['value']
+                }
                 -not [string]::IsNullOrWhiteSpace([string]$_.image) -and
-                    $_.image -notmatch '^mcr\.microsoft\.com/(azuredocs|k8se)/' -and
-                    $authEnv.Count -eq 1 -and $authEnv[0].name -ceq 'FRONTEND_BASIC_AUTH_SECRET' -and
-                    $authEnv[0]['secretRef'] -ceq 'frontend-basic-auth' -and -not $authEnv[0]['value']
+                    $_.image -notmatch '^mcr\.microsoft\.com/(azuredocs|k8se)/' -and $authContract
             })
             $frontendReady = $app.state -ceq 'Succeeded' -and $app.ready -and $app.ready -ceq $app.latest -and $frontendContainers.Count -eq 1
+            if ($frontendReady -and $entraMode) {
+                # Configuration only: never read the provider secret value here.
+                $auth = Invoke-AzJson @('containerapp', 'auth', 'show', '--name', $frontendName,
+                    '--resource-group', $group, '--subscription', $subscription,
+                    '--query', '{enabled:platform.enabled,action:globalValidation.unauthenticatedClientAction,excluded:globalValidation.excludedPaths,clientId:identityProviders.azureActiveDirectory.registration.clientId,secretName:identityProviders.azureActiveDirectory.registration.clientSecretSettingName}') -Operation 'Read frontend Entra authentication settings'
+                $frontendReady = $auth.enabled -eq $true -and $auth.action -ceq 'RedirectToLoginPage' -and
+                    @($auth.excluded).Count -eq 1 -and @($auth.excluded)[0] -ceq '/health' -and
+                    $auth.clientId -ceq $entraClientId -and $auth.secretName -ceq 'microsoft-provider-authentication-secret'
+            }
             if ($backendReady -and $frontendReady -and $health.StatusCode -eq 200 -and ([string]$health.Content).Trim() -eq 'ok') {
                 $protected = $true
                 foreach ($path in @('/', '/api', '/api/analysis/jobs', '/api/categories', '/api/chat', '/api/service-search', '/api/service-search/chat', '/api/documents/verification/content', '/assets/verification.js', '/pdfjs/verification.mjs', '/health/')) {
-                    $response = Invoke-WebRequest -Uri ($frontend + $path) -TimeoutSec 30 -MaximumRedirection 0 -SkipHttpErrorCheck -Verbose:$false -Debug:$false
-                    if ($response.StatusCode -ne 401 -or $response.Headers['WWW-Authenticate'] -notmatch 'Basic realm="Knowledge Assistant"') { $protected = $false }
+                    $request = @{ Uri = $frontend + $path; TimeoutSec = 30; MaximumRedirection = 0; SkipHttpErrorCheck = $true; Verbose = $false; Debug = $false }
+                    # A non-browser agent receives Entra's plain 401 rather than a sign-in redirect;
+                    # PowerShell 7.7 throws on 302 responses when MaximumRedirection is 0.
+                    if ($entraMode) { $request.UserAgent = 'ds-app-readiness/1.0' }
+                    $response = Invoke-WebRequest @request
+                    if ($entraMode) {
+                        # Entra answers non-browser clients with 401 or a Microsoft sign-in redirect;
+                        # Nginx answers 401 when a request bypasses it without a principal.
+                        $location = [string]$response.Headers['Location']
+                        $signInRedirect = $response.StatusCode -eq 302 -and (
+                            $location -match '\Ahttps://login\.(microsoftonline\.com|windows\.net)/' -or
+                            $location -match '\A/\.auth/login/aad' -or
+                            $location.StartsWith("$frontend/.auth/login/aad", [StringComparison]::OrdinalIgnoreCase))
+                        if ($response.StatusCode -ne 401 -and -not $signInRedirect) { $protected = $false }
+                    }
+                    elseif ($response.StatusCode -ne 401 -or $response.Headers['WWW-Authenticate'] -notmatch 'Basic realm="Knowledge Assistant"') { $protected = $false }
                 }
                 if ($protected) {
                     Write-Host 'Deployment readiness passed. Authenticated functional acceptance pending; no model request was made.'

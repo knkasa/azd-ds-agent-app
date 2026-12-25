@@ -10,10 +10,8 @@ apps/backend/*
 !apps/backend/src/**
 !sample-data/
 sample-data/*
-!sample-data/dim_dates.csv
-!sample-data/dim_products.csv
-!sample-data/fact_sales.csv
-!sample-data/powerbi_test_ontology_filled.json
+!sample-data/*.csv
+!sample-data/ontology.json
 **/__pycache__/
 **/*.pyc
 **/.env*

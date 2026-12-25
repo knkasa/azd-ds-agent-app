@@ -29,17 +29,52 @@ internal backend; Basic authentication does not secure that separate boundary.
 Local Vite and direct local backend development are **not authenticated**. Keep
 them on loopback; do not expose them through tunnels or network-wide bindings.
 
+## Entra ID mode (instead of Basic authentication)
+
+`"FrontendAuthMode": "entra"` in the deployment configuration (the value in the
+shared [config/deploy.json](../config/deploy.json)) switches the frontend to
+Container Apps built-in Entra ID authentication only. Nginx no longer asks for the
+shared Basic login; instead it returns 401 for every request except exact `/health`
+that lacks the platform-injected `X-MS-CLIENT-PRINCIPAL-ID` header. Bicep manages
+the authentication settings (redirect unauthenticated users to sign-in, exclude
+only `/health`) and the provider secret `microsoft-provider-authentication-secret`,
+so redeployment keeps both. No portal step is needed.
+
+- `pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/deploy.json`
+  (no username/password) creates this environment's own app registration
+  `<environment>-frontend-auth` (single tenant; any user in the tenant can sign
+  in) and a 6-month client secret, then registers the sign-in callback after
+  provisioning. Your Azure CLI user must be allowed to register applications.
+- Only `FRONTEND_AUTH_MODE`, `ENTRA_CLIENT_ID` and `ENTRA_TENANT_ID` (not secrets)
+  are saved to azd; the secret stays in process memory. Retries reuse the same
+  registration and the running app's secret.
+- The app registration is **outside the resource group**. After deleting the
+  group, delete it with `az ad app delete --id <ENTRA_CLIENT_ID>` (printed when
+  deployment completes). The secret expires after 6 months; redeploy before then.
+- `Invoke-AppDeploy` also updates an existing environment, rereading the existing
+  provider secret in-process. Supply `ENTRA_CLIENT_SECRET` in the process
+  environment only to rotate it.
+- Do not redeploy in `basic` mode after enabling Entra authentication only in the
+  portal: Bicep replaces the app's secret list, deleting the provider secret and
+  breaking sign-in.
+- Entra mode rejects `-Username`/`-Password` and diagnostics (Basic-only), and an
+  Entra-mode environment cannot be switched back to Basic.
+- Readiness verifies the Entra settings (enabled, only `/health` excluded, client
+  ID and secret name) and that anonymous requests receive 401 or a Microsoft
+  sign-in redirect.
+
 ## First configuration and deployment
 
 ### Supply credentials when deploying
 
 After the documented CLI authentication and Python deployment setup, install the
 locked frontend dependencies (Node.js 22.13+ is required for local hashing), then
-run from the repository root:
+run from the repository root with a copied configuration whose `FrontendAuthMode`
+is `basic` or omitted (the shared `config/deploy.json` uses Entra mode instead):
 
 ```powershell
 npm ci --prefix ./apps/frontend --ignore-scripts --no-audit --no-fund
-pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/deploy.json -Username 'myuser' -Password '<your-16-or-more-character-password>'
+pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/config.local.json -Username 'myuser' -Password '<your-16-or-more-character-password>'
 ```
 
 Replace the placeholder; do not use it as a password. Both parameters must be

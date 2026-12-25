@@ -7,6 +7,8 @@ $script:SearchApiVersion = '2026-04-01'
 $script:OwnershipTagName = 'pdf-rag-template'
 $script:OwnershipTagValue = 'true'
 $script:BlobUploaderValue = 'webapp-aspireragtemplate'
+# argv: backend directory, data directory. Builds a throwaway SQLite snapshot exactly like backend startup.
+$script:AnalysisDataValidationCode = 'import sys; sys.path.insert(0, sys.argv[1]); from src.analysis_data import validate; sys.exit(validate(sys.argv[2]))'
 $script:AllowedSearchSkus = @('basic', 'standard', 'standard2', 'standard3', 'storage_optimized_l1', 'storage_optimized_l2')
 $script:ConfigEnvironmentMap = [ordered]@{
     environmentName = 'AZURE_ENV_NAME'
@@ -910,6 +912,11 @@ function Initialize-FrontendBasicAuth {
 
 function Resolve-DeploymentFrontendBasicAuth {
     param([System.Collections.IDictionary]$Values, [switch]$ExistingDeployment, [string]$Secret)
+    if ((Get-FrontendAuthMode $Values) -ceq 'entra') {
+        if ($PSBoundParameters.ContainsKey('Secret')) { throw 'FrontendAuthMode entra uses Entra ID sign-in. Omit -Username and -Password. No changes were made.' }
+        if ($Values['DIAGNOSTICS_ENABLED'] -ceq 'true') { throw 'Diagnostics Basic authentication is not supported with FrontendAuthMode entra. No changes were made.' }
+        return $null
+    }
     if ($PSBoundParameters.ContainsKey('Secret')) {
         Assert-FrontendBasicAuthSecret $Secret
         return $Secret
@@ -964,6 +971,136 @@ function Invoke-WithFrontendBasicAuth {
     }
 }
 
+function Get-FrontendAuthMode {
+    param([System.Collections.IDictionary]$Values)
+    $mode = if ($Values.Contains('FRONTEND_AUTH_MODE') -and -not [string]::IsNullOrEmpty([string]$Values.FRONTEND_AUTH_MODE)) {
+        [string]$Values.FRONTEND_AUTH_MODE
+    }
+    else { 'basic' }
+    if ($mode -cnotin @('basic', 'entra')) { throw 'FRONTEND_AUTH_MODE must be basic or entra.' }
+    return $mode
+}
+
+function Get-FrontendEntraClientSecret {
+    param([System.Collections.IDictionary]$Values)
+    if (-not [string]::IsNullOrEmpty($env:ENTRA_CLIENT_SECRET)) { return $env:ENTRA_CLIENT_SECRET }
+    Assert-RetainedTarget $Values
+    $appName = Get-RequiredValue $Values 'FRONTEND_APP_NAME'
+    $secrets = @(Invoke-AzJson @('containerapp', 'secret', 'list', '--show-values', '--name', $appName,
+        '--resource-group', (Get-RequiredValue $Values 'AZURE_RESOURCE_GROUP'), '--subscription', (Get-RequiredValue $Values 'AZURE_SUBSCRIPTION_ID')) -Operation 'Read retained frontend Entra provider secret')
+    $selected = @($secrets | Where-Object { $_.name -ceq 'microsoft-provider-authentication-secret' })
+    if ($selected.Count -ne 1 -or -not $selected[0].Contains('value') -or [string]::IsNullOrEmpty([string]$selected[0].value)) {
+        throw 'The target frontend has no Entra provider secret. Enable Entra ID authentication on the app first, or supply ENTRA_CLIENT_SECRET securely in this process. Nothing was deployed.'
+    }
+    return [string]$selected[0].value
+}
+
+function Test-FrontendEntraGuid {
+    param([AllowEmptyString()][string]$Value)
+    $parsed = [guid]::Empty
+    return $Value -cmatch '\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z' -and
+        [guid]::TryParse($Value, [ref]$parsed) -and $parsed -ne [guid]::Empty
+}
+
+function New-FrontendEntraClientSecret {
+    param([Parameter(Mandatory)][string]$ClientId, [int]$Months = 6)
+    $end = [DateTime]::UtcNow.AddMonths($Months).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    # Failure diagnostics mask stdout because the arguments include 'credential'.
+    $result = Invoke-Native -Command az -Arguments @('ad', 'app', 'credential', 'reset', '--id', $ClientId, '--append',
+        '--display-name', 'container-apps-auth', '--end-date', $end, '--query', 'password', '--output', 'tsv', '--only-show-errors') `
+        -Operation "Create a $Months-month Entra client secret for the frontend"
+    $secret = ([string]$result.Output).Trim()
+    if ([string]::IsNullOrEmpty($secret) -or $secret.Contains("`n")) { throw 'Azure CLI did not return one Entra client secret; output was suppressed. Nothing was provisioned.' }
+    return $secret
+}
+
+# Creates (or reuses) this environment's own Entra app registration and returns a
+# client secret for the current process only. IDs are saved; the secret never is.
+function Initialize-FrontendEntraApplication {
+    param([Parameter(Mandatory)][string]$EnvironmentName, [Parameter(Mandatory)][System.Collections.IDictionary]$Values)
+    $tenantId = Get-RequiredValue $Values 'AZURE_TENANT_ID'
+    if (-not (Test-FrontendEntraGuid $tenantId)) { throw 'AZURE_TENANT_ID must be the tenant GUID for Entra mode.' }
+    $displayName = "$EnvironmentName-frontend-auth"
+    $clientId = if ($Values.Contains('ENTRA_CLIENT_ID')) { [string]$Values.ENTRA_CLIENT_ID } else { '' }
+    $created = $false
+    if ($clientId) {
+        if (-not (Test-FrontendEntraGuid $clientId)) { throw 'Saved ENTRA_CLIENT_ID is not a GUID. Reconcile the environment before deploying.' }
+        $existing = @(Invoke-AzJson @('ad', 'app', 'list', '--app-id', $clientId, '--query', '[].{appId:appId,displayName:displayName}') -Operation 'Read the saved frontend Entra app registration')
+        if ($existing.Count -eq 0) { $clientId = '' }
+        elseif ($existing.Count -ne 1 -or $existing[0].displayName -cne $displayName) {
+            throw "Saved ENTRA_CLIENT_ID does not belong to this environment's app registration ($displayName). It was not reused or changed."
+        }
+    }
+    if (-not $clientId) {
+        $application = Invoke-AzJson @('ad', 'app', 'create', '--display-name', $displayName, '--sign-in-audience', 'AzureADMyOrg',
+            '--enable-id-token-issuance', 'true', '--query', '{appId:appId}') -Operation 'Create the frontend Entra app registration'
+        $clientId = [string]$application.appId
+        if (-not (Test-FrontendEntraGuid $clientId)) { throw 'Azure CLI returned an invalid app registration ID. Nothing was provisioned.' }
+        $created = $true
+        # Save at once so a retry reuses, rather than orphans, this registration.
+        Set-AzdValue $EnvironmentName 'ENTRA_CLIENT_ID' $clientId
+        Write-Host "Created Entra app registration $displayName ($clientId). Deleting the resource group does not delete it."
+    }
+    $null = Invoke-Native -Command az -Arguments @('ad', 'app', 'update', '--id', $clientId, '--identifier-uris', "api://$clientId", '--only-show-errors') `
+        -Operation 'Set the frontend Entra application ID URI'
+    # Sign-in requires the tenant's enterprise application (service principal).
+    $principal = Invoke-Native -Command az -Arguments @('ad', 'sp', 'show', '--id', $clientId, '--query', 'id', '--output', 'tsv', '--only-show-errors') `
+        -Operation 'Read the frontend Entra enterprise application' -AllowFailure
+    if ($principal.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace([string]$principal.Output)) {
+        $null = Invoke-Native -Command az -Arguments @('ad', 'sp', 'create', '--id', $clientId, '--output', 'none', '--only-show-errors') `
+            -Operation 'Create the frontend Entra enterprise application'
+    }
+    Set-AzdValue $EnvironmentName 'ENTRA_TENANT_ID' $tenantId
+    $Values.ENTRA_CLIENT_ID = $clientId
+    $Values.ENTRA_TENANT_ID = $tenantId
+    if (-not [string]::IsNullOrEmpty($env:ENTRA_CLIENT_SECRET)) { return $env:ENTRA_CLIENT_SECRET }
+    if (-not $created -and $Values.Contains('FRONTEND_APP_NAME')) {
+        # Retry/redeploy: keep the secret the running app already uses.
+        try { return Get-FrontendEntraClientSecret $Values }
+        catch { Write-Warning 'The existing Entra client secret could not be reused; a new 6-month secret will be added.' }
+    }
+    return New-FrontendEntraClientSecret -ClientId $clientId
+}
+
+function Set-FrontendEntraRedirectUri {
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Values)
+    $clientId = Get-RequiredValue $Values 'ENTRA_CLIENT_ID'
+    if (-not (Test-FrontendEntraGuid $clientId)) { throw 'ENTRA_CLIENT_ID must be a GUID.' }
+    $frontend = Assert-HttpsEndpoint (Get-RequiredValue $Values 'FRONTEND_URL') 'FRONTEND_URL' '\.azurecontainerapps\.io$'
+    $null = Invoke-Native -Command az -Arguments @('ad', 'app', 'update', '--id', $clientId, '--web-redirect-uris',
+        "$frontend/.auth/login/aad/callback", '--enable-id-token-issuance', 'true', '--only-show-errors') `
+        -Operation 'Register the frontend Entra sign-in callback URL'
+    Write-Host "Registered Entra sign-in callback: $frontend/.auth/login/aad/callback"
+}
+
+# Supplies the selected frontend mode's secure deployment input only for the action.
+# Basic mode forwards an explicit Secret unchanged; Entra mode uses EntraClientSecret
+# (or recovers the existing provider secret) and never passes a Basic hash to Bicep.
+function Invoke-WithFrontendAuth {
+    param([System.Collections.IDictionary]$Values, [scriptblock]$Action, [string]$Secret, [string]$EntraClientSecret)
+    if ((Get-FrontendAuthMode $Values) -cne 'entra') {
+        if ($PSBoundParameters.ContainsKey('Secret')) { return Invoke-WithFrontendBasicAuth -Values $Values -Secret $Secret -Action $Action }
+        return Invoke-WithFrontendBasicAuth -Values $Values -Action $Action
+    }
+    foreach ($name in @('ENTRA_CLIENT_ID', 'ENTRA_TENANT_ID')) { $null = Get-RequiredValue $Values $name }
+    $hadSecret = Test-Path Env:ENTRA_CLIENT_SECRET
+    $previousSecret = [Environment]::GetEnvironmentVariable('ENTRA_CLIENT_SECRET', 'Process')
+    $hadBasic = Test-Path Env:FRONTEND_BASIC_AUTH_SECRET
+    $previousBasic = [Environment]::GetEnvironmentVariable('FRONTEND_BASIC_AUTH_SECRET', 'Process')
+    try {
+        $env:ENTRA_CLIENT_SECRET = if ([string]::IsNullOrEmpty($EntraClientSecret)) { Get-FrontendEntraClientSecret $Values } else { $EntraClientSecret }
+        Remove-Item Env:FRONTEND_BASIC_AUTH_SECRET -ErrorAction SilentlyContinue
+        & $Action
+    }
+    finally {
+        if ($hadSecret) { [Environment]::SetEnvironmentVariable('ENTRA_CLIENT_SECRET', $previousSecret, 'Process') }
+        else { Remove-Item Env:ENTRA_CLIENT_SECRET -ErrorAction SilentlyContinue }
+        if ($hadBasic) { [Environment]::SetEnvironmentVariable('FRONTEND_BASIC_AUTH_SECRET', $previousBasic, 'Process') }
+        $previousSecret = $null
+        $previousBasic = $null
+    }
+}
+
 function Invoke-AppDeploy {
     param([string]$EnvironmentName, [ValidateSet('backend', 'frontend', 'all')][string]$Service = 'all')
     Sync-AppImageSettings $EnvironmentName
@@ -971,7 +1108,7 @@ function Invoke-AppDeploy {
     try {
         $deploy = { $null = Invoke-Azd -Arguments ($arguments + @('--environment', $EnvironmentName, '--no-prompt')) -Operation 'Deploy verified applications only' }
         if ($Service -ceq 'backend') { & $deploy }
-        else { Invoke-WithFrontendBasicAuth -Values (Get-AzdValues $EnvironmentName) -Action $deploy }
+        else { Invoke-WithFrontendAuth -Values (Get-AzdValues $EnvironmentName) -Action $deploy }
     }
     finally { Sync-AppImageSettings $EnvironmentName }
 }

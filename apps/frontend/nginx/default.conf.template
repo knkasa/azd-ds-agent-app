@@ -1,5 +1,11 @@
 limit_req_zone $binary_remote_addr zone=diagnostics:10m rate=30r/m;
 
+# Entra mode: Container Apps authentication injects this header and strips client-supplied copies.
+map "${NGINX_FRONTEND_AUTH_MODE}:$http_x_ms_client_principal_id" $frontend_identity_missing {
+    default 0;
+    "entra:" 1;
+}
+
 server {
     listen 8080;
     server_name _;
@@ -7,10 +13,18 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
-    auth_basic "Knowledge Assistant";
+    auth_basic "${NGINX_APP_AUTH_REALM}";
     auth_basic_user_file /tmp/nginx-auth/users;
     access_log off;
     error_log /dev/stderr crit;
+
+    set $frontend_identity_required $frontend_identity_missing;
+    if ($uri = /health) {
+        set $frontend_identity_required 0;
+    }
+    if ($frontend_identity_required) {
+        return 401;
+    }
 
     client_max_body_size 16k;
     client_body_timeout 15s;

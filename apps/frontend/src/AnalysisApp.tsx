@@ -7,16 +7,18 @@ import { MAX_QUESTION_LENGTH, reportOperationFailure } from './api';
 import { cancelAnalysis, getAnalysis, isTerminal, startAnalysis, type AnalysisJob, type Scalar } from './analysisApi';
 
 const AnalysisChart = lazy(() => import('./AnalysisChart'));
-const examples = ['どういった表データがあるか一部見せて', '売上の月次推移を分析してグラフを作成', '商品カテゴリ別の売上と前年比を比較',
-  '売上の異常値を調べて', '時系列の予測モデルを評価して', '商品の特徴を使ってクラスタリング'];
+// Examples stay data-agnostic: tables and columns come from whatever ontology.json is deployed.
+const examples = ['どういった表データがあるか一部見せて', '各テーブルの基本統計量と欠損値を確認して',
+  '数値列どうしの相関を調べてヒートマップを作成', '日付・日時の列があれば月次推移をグラフにして',
+  '数値列の外れ値を調べて', '主要な数値列でクラスタリングして特徴を説明して'];
 const bnlearnExamples = [
   {
     label: 'bnlearnで因果関係の候補を探索',
-    prompt: 'bnlearnで売上に関係するベイジアンネットワークを探索してください。'
-      + 'Category、Price、Quantity、TotalRevenueを使用してください。'
-      + 'Price、Quantity、TotalRevenueを低・中・高の3区分に離散化してください。'
+    prompt: 'bnlearnでデータ内の主要な列の関係をベイジアンネットワークで探索してください。'
+      + 'オントロジーとデータから分析に適した列を5〜6個選び、選んだ理由を説明してください。'
+      + '連続値の列は低・中・高の3区分に離散化してください。'
       + '関係図はNetworkXとPlotlyで表示し、代表的な条件付き確率を表で示してください。'
-      + '合成データでの探索結果として扱い、学習された辺だけでは因果の方向を確定できないという制約を説明してください。',
+      + '観測データからの探索結果として扱い、学習された辺だけでは因果の方向を確定できないという制約を説明してください。',
   },
 ];
 const phaseNames: Record<string, string> = {
@@ -153,7 +155,7 @@ export default function AnalysisApp() {
     <header className="benefit-header"><div><strong>Data Science Assistant</strong><p>SQL · Python · Plotly</p></div><span className="benefit-demo-label">信頼された利用者向けデモ</span></header>
     <main className="benefit-main">
       <h1>データについて質問してください</h1>
-      <p>売上データの探索・統計分析・機械学習・予測。結果は必ず仮定と制約を確認してください。</p>
+      <p>オントロジーで定義された表データの探索・統計分析・機械学習・予測。結果は必ず仮定と制約を確認してください。</p>
       <p className="analysis-warning">機密データを入力しないでください。</p>
       <form className="analysis-form" onSubmit={event => { event.preventDefault(); void run(); }}>
         <label htmlFor="analysis-question">分析したい内容</label>
@@ -164,7 +166,7 @@ export default function AnalysisApp() {
               event.preventDefault();
               void run();
             }
-          }} placeholder="例: 売上の月次推移を分析して、グラフと要約を返してください" />
+          }} placeholder="例: 主要な指標の月次推移を分析して、グラフと要約を返してください" />
         <div><button type="submit" disabled={busy || !question.trim()}>分析する</button>
           {busy && <button type="button" disabled={!job || cancelling} onClick={() => void stop()}>キャンセル</button>}
           <span>最大10回・全体で10分 / Enter: 送信、Shift+Enter: 改行</span></div>
@@ -176,7 +178,7 @@ export default function AnalysisApp() {
         <div>{bnlearnExamples.map(example =>
           <button type="button" key={example.label} disabled={busy}
             onClick={() => setQuestion(example.prompt)}>{example.label}</button>)}</div>
-        <p className="analysis-warning">因果グラフの解釈は仮定に依存します。合成データから実際の因果関係は断定できません。</p>
+        <p className="analysis-warning">因果グラフの解釈は仮定に依存します。観測データだけから実際の因果関係は断定できません。</p>
       </section>
       {busy && !job && <p role="status">分析ジョブを送信中...</p>}
       {job && <section className="analysis-progress" aria-label="分析の進行状況">

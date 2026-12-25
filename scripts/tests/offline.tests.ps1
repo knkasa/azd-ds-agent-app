@@ -505,6 +505,127 @@ Assert-OfflineThrows { Resolve-AppTargets $imageValues @($backend) @($registry) 
     }
     finally { [Environment]::SetEnvironmentVariable('FRONTEND_BASIC_AUTH_SECRET', $previous, 'Process') }
 }
+& {
+    $previousEntra = [Environment]::GetEnvironmentVariable('ENTRA_CLIENT_SECRET', 'Process')
+    $previousBasic = [Environment]::GetEnvironmentVariable('FRONTEND_BASIC_AUTH_SECRET', 'Process')
+    $entraFixture = 'synthetic-entra-provider-value'
+    $basicFixture = 'test-user:$2b$12$' + ('a' * 53)
+    $entraValues = $savedTargets.Clone()
+    $entraValues.AZURE_LOCATION = 'japaneast'
+    $entraValues.FRONTEND_AUTH_MODE = 'entra'
+    $entraValues.ENTRA_CLIENT_ID = 'c0000000-0000-0000-0000-000000000001'
+    $entraValues.ENTRA_TENANT_ID = 't0000000-0000-0000-0000-000000000001'
+    $script:entraSecretReads = 0
+    function Invoke-AzJson {
+        param($Arguments, $Operation)
+        Assert-Offline (($Arguments[0..3] -join '|') -ceq 'containerapp|secret|list|--show-values' -and
+            $Arguments -contains $savedTargets.FRONTEND_APP_NAME) 'Entra mode reads only the selected frontend ACA Secrets'
+        $script:entraSecretReads++
+        return @(@{ name = 'frontend-basic-auth'; value = $basicFixture }, @{ name = 'microsoft-provider-authentication-secret'; value = $entraFixture })
+    }
+    function Invoke-WithFrontendBasicAuth { throw 'Entra mode must not use the Basic credential wrapper.' }
+    try {
+        [Environment]::SetEnvironmentVariable('ENTRA_CLIENT_SECRET', $null, 'Process')
+        $env:FRONTEND_BASIC_AUTH_SECRET = $basicFixture
+        Invoke-WithFrontendAuth $entraValues {
+            Assert-Offline ($env:ENTRA_CLIENT_SECRET -ceq $entraFixture) 'Entra redeploy temporarily restores the existing provider secret'
+            Assert-Offline ([string]::IsNullOrEmpty($env:FRONTEND_BASIC_AUTH_SECRET)) 'Entra redeploy never passes the Basic hash to Bicep'
+        }
+        Assert-Offline ([string]::IsNullOrEmpty($env:ENTRA_CLIENT_SECRET) -and $env:FRONTEND_BASIC_AUTH_SECRET -ceq $basicFixture) 'Entra wrapper restores caller-owned process state'
+        Assert-OfflineThrows { Invoke-WithFrontendAuth $entraValues { throw 'mock deploy failure' } } 'Entra deployment failure is preserved'
+        Assert-Offline ([string]::IsNullOrEmpty($env:ENTRA_CLIENT_SECRET)) 'failure also clears the recovered provider secret'
+        $env:ENTRA_CLIENT_SECRET = 'explicit-rotation-value'
+        $reads = $script:entraSecretReads
+        Invoke-WithFrontendAuth $entraValues { Assert-Offline ($env:ENTRA_CLIENT_SECRET -ceq 'explicit-rotation-value') 'explicit provider secret rotation is honored' }
+        Assert-Offline ($script:entraSecretReads -eq $reads -and $env:ENTRA_CLIENT_SECRET -ceq 'explicit-rotation-value') 'explicit secret avoids Azure reads and is restored'
+        [Environment]::SetEnvironmentVariable('ENTRA_CLIENT_SECRET', $null, 'Process')
+        foreach ($name in @('ENTRA_CLIENT_ID', 'ENTRA_TENANT_ID')) {
+            $missing = $entraValues.Clone(); $missing.Remove($name)
+            Assert-OfflineThrows { Invoke-WithFrontendAuth $missing { throw 'must not run' } } "Entra mode requires $name before deployment"
+        }
+        $invalid = $entraValues.Clone(); $invalid.FRONTEND_AUTH_MODE = 'saml'
+        Assert-OfflineThrows { Invoke-WithFrontendAuth $invalid { throw 'must not run' } } 'unknown frontend auth modes fail closed'
+        function Invoke-AzJson { return @(@{ name = 'frontend-basic-auth'; value = $basicFixture }) }
+        Assert-OfflineThrows { Get-FrontendEntraClientSecret $entraValues } 'missing provider secret fails closed'
+        Assert-Offline ((Get-FrontendAuthMode @{}) -ceq 'basic') 'unset frontend auth mode keeps Basic'
+        # The credential resolver is mode-aware: Entra never needs or accepts a Basic login.
+        Assert-Offline ($null -eq (Resolve-DeploymentFrontendBasicAuth -Values @{ FRONTEND_AUTH_MODE = 'entra'; DIAGNOSTICS_ENABLED = 'false' })) 'Entra resolution returns no Basic secret'
+        Assert-OfflineThrows { Resolve-DeploymentFrontendBasicAuth -Values @{ FRONTEND_AUTH_MODE = 'entra' } -Secret $basicFixture } 'Entra mode rejects supplied Basic credentials'
+        Assert-OfflineThrows { Resolve-DeploymentFrontendBasicAuth -Values @{ FRONTEND_AUTH_MODE = 'entra'; DIAGNOSTICS_ENABLED = 'true' } } 'Entra mode rejects diagnostics Basic authentication'
+
+        # Real app-registration helpers with only the az/azd boundaries mocked.
+        $tenant = '96000000-0000-0000-0000-000000000001'
+        $newClient = 'c1000000-0000-0000-0000-000000000001'
+        $script:entraNative = [Collections.Generic.List[string]]::new()
+        $script:entraWrites = [Collections.Generic.List[string]]::new()
+        $script:entraSpExists = $false
+        $script:entraListResult = @()
+        function Set-AzdValue { param($EnvironmentName, $Name, $Value) Assert-Offline ($EnvironmentName -ceq 'env-entra' -and $Name -cin @('ENTRA_CLIENT_ID', 'ENTRA_TENANT_ID')) 'only Entra IDs are saved'; $script:entraWrites.Add("$Name=$Value") }
+        function Write-Host { param([object[]]$Object) }
+        function Write-Warning { param([string]$Message) }
+        function Invoke-AzJson {
+            param($Arguments, $Operation)
+            switch -CaseSensitive ($Arguments -join '|') {
+                'ad|app|create|--display-name|env-entra-frontend-auth|--sign-in-audience|AzureADMyOrg|--enable-id-token-issuance|true|--query|{appId:appId}' { return @{ appId = $newClient } }
+                "ad|app|list|--app-id|$($entraValues.ENTRA_CLIENT_ID)|--query|[].{appId:appId,displayName:displayName}" { return @($script:entraListResult) }
+                default {
+                    Assert-Offline (($Arguments[0..3] -join '|') -ceq 'containerapp|secret|list|--show-values') 'only scoped app-registration and existing-secret reads occur'
+                    return @(@{ name = 'microsoft-provider-authentication-secret'; value = $entraFixture })
+                }
+            }
+        }
+        function Invoke-Native {
+            param($Command, $Arguments, $Operation, [switch]$AllowFailure)
+            Assert-Offline ($Command -ceq 'az') 'Entra helpers call only Azure CLI'
+            $joined = $Arguments -join '|'
+            $script:entraNative.Add($joined)
+            if ($joined -like 'ad|sp|show|*') { Assert-Offline $AllowFailure.IsPresent 'service-principal probe tolerates absence'; return @{ ExitCode = $(if ($script:entraSpExists) { 0 } else { 3 }); Output = $(if ($script:entraSpExists) { 'sp-object-id' } else { '' }) } }
+            if ($joined -like 'ad|app|credential|reset|*') {
+                Assert-Offline ($script:entraWrites -contains "ENTRA_CLIENT_ID=$($Arguments[5])") 'the app ID is saved before any secret is created'
+                return @{ ExitCode = 0; Output = "new-secret-value`n" }
+            }
+            return @{ ExitCode = 0; Output = '' }
+        }
+        $entraValues = $savedTargets.Clone()
+        $entraValues.AZURE_LOCATION = 'japaneast'; $entraValues.AZURE_TENANT_ID = $tenant
+        $entraValues.Remove('FRONTEND_APP_NAME')
+        $secret = Initialize-FrontendEntraApplication -EnvironmentName 'env-entra' -Values $entraValues
+        Assert-Offline ($secret -ceq 'new-secret-value' -and $entraValues.ENTRA_CLIENT_ID -ceq $newClient -and $entraValues.ENTRA_TENANT_ID -ceq $tenant) 'a new environment gets its own registration and a process-only secret'
+        Assert-Offline (($script:entraWrites -join ';') -ceq "ENTRA_CLIENT_ID=$newClient;ENTRA_TENANT_ID=$tenant") 'IDs are saved; the secret never is'
+        Assert-Offline ($script:entraNative -contains "ad|app|update|--id|$newClient|--identifier-uris|api://$newClient|--only-show-errors" -and
+            $script:entraNative -contains "ad|sp|create|--id|$newClient|--output|none|--only-show-errors") 'identifier URI and enterprise application are configured'
+        $reset = @($script:entraNative | Where-Object { $_ -like 'ad|app|credential|reset|*' })
+        Assert-Offline ($reset.Count -eq 1 -and $reset[0] -like "ad|app|credential|reset|--id|$newClient|--append|--display-name|container-apps-auth|--end-date|*|--query|password|--output|tsv|--only-show-errors") 'one appended, named secret is created'
+        $end = [DateTime]::Parse($reset[0].Split('|')[10], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal)
+        Assert-Offline ([Math]::Abs(($end - [DateTime]::UtcNow.AddMonths(6)).TotalHours) -lt 1) 'the secret expires after six months'
+
+        # Retry: reuse the saved registration and the running app's secret; never mint another.
+        $script:entraNative.Clear(); $script:entraWrites.Clear(); $script:entraSpExists = $true
+        $entraValues.FRONTEND_APP_NAME = $savedTargets.FRONTEND_APP_NAME
+        $script:entraListResult = @(@{ appId = $newClient; displayName = 'env-entra-frontend-auth' })
+        Assert-Offline ((Initialize-FrontendEntraApplication -EnvironmentName 'env-entra' -Values $entraValues) -ceq $entraFixture) 'retries reuse the existing provider secret'
+        Assert-Offline (@($script:entraNative | Where-Object { $_ -like 'ad|app|credential|*' -or $_ -like 'ad|sp|create|*' }).Count -eq 0 -and ($script:entraWrites -join ';') -ceq "ENTRA_TENANT_ID=$tenant") 'no new registration, principal or secret on retry'
+
+        $script:entraListResult = @(@{ appId = $newClient; displayName = 'someone-else' })
+        Assert-OfflineThrows { Initialize-FrontendEntraApplication -EnvironmentName 'env-entra' -Values $entraValues } 'a foreign app registration is never reused or changed'
+        $script:entraNative.Clear()
+        $script:entraListResult = @()
+        $entraValues.Remove('FRONTEND_APP_NAME')
+        $null = Initialize-FrontendEntraApplication -EnvironmentName 'env-entra' -Values $entraValues
+        Assert-Offline (@($script:entraNative | Where-Object { $_ -like 'ad|app|credential|reset|*' }).Count -eq 1) 'a deleted saved registration is recreated with a new secret'
+
+        $script:entraNative.Clear()
+        $entraValues.FRONTEND_URL = 'https://ca-frontend-x.region.azurecontainerapps.io'
+        Set-FrontendEntraRedirectUri -Values $entraValues
+        Assert-Offline (($script:entraNative -join ';') -ceq "ad|app|update|--id|$newClient|--web-redirect-uris|https://ca-frontend-x.region.azurecontainerapps.io/.auth/login/aad/callback|--enable-id-token-issuance|true|--only-show-errors") 'the exact Container Apps callback is registered with ID-token sign-in'
+        $entraValues.FRONTEND_URL = 'https://evil.example.com'
+        Assert-OfflineThrows { Set-FrontendEntraRedirectUri -Values $entraValues } 'callbacks are only registered for Container Apps hosts'
+    }
+    finally {
+        [Environment]::SetEnvironmentVariable('ENTRA_CLIENT_SECRET', $previousEntra, 'Process')
+        [Environment]::SetEnvironmentVariable('FRONTEND_BASIC_AUTH_SECRET', $previousBasic, 'Process')
+    }
+}
 foreach ($key in @('BACKEND_APP_NAME', 'FRONTEND_APP_NAME', 'FRONTEND_URL')) {
     $mismatch = $savedTargets.Clone(); $mismatch[$key] = 'wrong'
     Assert-OfflineThrows { Assert-AppDeploymentTargets $mismatch $targets } 'mismatched target cannot publish'

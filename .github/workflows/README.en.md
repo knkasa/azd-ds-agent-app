@@ -104,6 +104,12 @@ service principals. Both paths use the same GUID/frontend-secret validation and
 require the selected configuration's subscription to match the existing secret.
 Native nonzero exit codes fail the job; the job timeout remains **120 minutes**.
 
+**Note:** the shared `config/deploy.json` sets `"FrontendAuthMode": "entra"` for
+local Entra ID deployments. This workflow enables Basic authentication and
+diagnostics, so with that file it stops at credential validation, before any
+Azure change. Use a configuration with `FrontendAuthMode` set to `basic` for
+workflow deployments; Entra mode also requires permission to create app registrations.
+
 **Each manual run without a retry run ID requests a NEW deployment**, because
 [config/deploy.json](../../config/deploy.json) has `AutoGenerateNames: true`. Re-running
 a failed run that had no retry inputs also requests new names; it does not restore

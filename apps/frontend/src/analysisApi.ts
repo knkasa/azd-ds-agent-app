@@ -89,7 +89,7 @@ async function request<T>(
       headers: { 'X-Analysis-Session': session, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body }),
       signal: controller.signal, credentials: 'same-origin', cache: 'no-store',
-      redirect: 'error', referrerPolicy: 'no-referrer',
+      redirect: 'error', referrerPolicy: 'same-origin',
     });
     if (!response.ok) {
       const error: unknown = await response.json();

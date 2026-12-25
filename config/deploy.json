@@ -1,5 +1,5 @@
 {
-  "SubscriptionId": "xxxxx",
+  "SubscriptionId": "39fb2348-e5ce-4ade-9b77-784fe29f6511",
   "Location": "japaneast",
   "RegisterProviders": true,
   "CHAT_MODEL_NAME": "gpt-5.4-mini",
@@ -8,5 +8,6 @@
   "pdfPreviewEnabled": false,
   "chatModelCapacity": 100,
   "AutoGenerateNames": true,
-  "ModelsVerified": true
+  "ModelsVerified": true,
+  "FrontendAuthMode": "entra"
 }

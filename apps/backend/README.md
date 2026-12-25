@@ -3,7 +3,8 @@
 ## 現行：ontologyに基づくPython分析
 
 [preview.py](src/preview.py)はanalysis-onlyのFastAPIアプリを起動します。
-[analysis_data.py](src/analysis_data.py)がontologyと3つの売上CSVを検証してSQLiteへ取り込み、
+[analysis_data.py](src/analysis_data.py)が`ontology.json`と、そこに記載された任意の数のCSVを検証してSQLiteへ取り込み
+（型はInteger／Decimal／String／Date／DateTime。契約は[ルートREADME](../../README.md)参照。`python -m src.analysis_data <dir>`で事前検証可能）、
 [analysis_agent.py](src/analysis_agent.py)が既存Foundryモデルで構造化されたPython計画と実結果に基づく要約を生成します。
 生成・修正・要約には共通の日本語出力指示を渡し、説明・注記・指標名・表／グラフの表示ラベルを対象にします。
 計算用のSQL／Python識別子・APIフィールド・元データ・raw tracebackは変更せず、表示用ラベルだけを日本語化するよう指示します。
@@ -14,7 +15,7 @@
   同一エラーの反復、キャンセル、期限超過、欠落ライブラリを明示します。
 - [analysis_worker.py](src/analysis_worker.py)は読取専用SQL・Pandas変換・表・Plotly/PNGの出力helperを提供します。
   NumPy、Pandas、SciPy、scikit-learn、statsmodels、Matplotlib、Seaborn、Plotly、
-  LightGBM、SHAP、bnlearn、DoWhy、NetworkXはimage作成時に導入し、runtimeのpip installはしません。
+  LightGBM、SHAP、bnlearn、DoWhy、NetworkX、Polars（pandasとの変換用にpyarrowも導入）はimage作成時に導入し、runtimeのpip installはしません。
   EconMLはrequirementsでコメントアウトし、分析runtimeでも無効にしています。
   コメントアウトは既存環境からのuninstallではなく、新規imageへの導入を停止するものです。
   Python 3.12でDoWhyを含めて検証済みの互換性を保つため、NumPy 2.4.6、SciPy 1.15.3、

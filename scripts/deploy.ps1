@@ -106,8 +106,7 @@ foreach ($relative in @('azure.yaml', 'infra/main.bicep', 'infra/main.parameters
 	'apps/backend/src/clients.py', 'apps/backend/Dockerfile.preview', 'apps/backend/requirements.txt',
 	'apps/backend/src/preview.py', 'apps/backend/src/service_agent.py', 'apps/backend/src/service_mcp.py',
 	'apps/backend/src/service_catalog.py', 'apps/backend/src/analysis_worker.py',
-	'sample-data/dim_dates.csv', 'sample-data/dim_products.csv', 'sample-data/fact_sales.csv',
-	'sample-data/powerbi_test_ontology_filled.json', '.dockerignore',
+	'sample-data/ontology.json', '.dockerignore',
 	'apps/frontend/Dockerfile', 'apps/frontend/package-lock.json')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $script:RepositoryRoot $relative) -PathType Leaf)) {
 		throw "Required deployment file $relative is not ready. No provisioning was attempted."
@@ -119,6 +118,10 @@ if ([regex]::Matches($yaml, 'remoteBuild:\s*true').Count -lt 2 -or $yaml -match 
 }
 $python = Get-RootPython
 $null = Invoke-Native -Command $python -Arguments @('-c', 'import sys; sys.exit(1) if sys.version_info[:2] != (3, 12) else None; import azure.ai.projects, azure.identity, pydantic_settings') -Operation 'Check local Python 3.12 SDK dependencies; run scripts/setup-deployment.ps1 explicitly if missing'
+# Fail before any Azure change when ontology.json or a CSV it names would stop the backend from starting.
+$analysisData = Invoke-Native -Command $python -Arguments @('-c', $script:AnalysisDataValidationCode,
+	(Join-Path $script:RepositoryRoot 'apps/backend'), (Join-Path $script:RepositoryRoot 'sample-data')) -Operation 'Validate sample-data/ontology.json and every CSV it names (fix the reported file, line and column)'
+Write-Host ("Validated analysis data:`n" + $analysisData.Output)
 # Prepare any required local Windows tool-path workaround before Azure registration/provisioning.
 # Invoke-Azd reapplies the override only for tool-using calls and restores it afterwards.
 $null = Get-AzdBicepToolPath
@@ -210,6 +213,7 @@ if ($nonInteractive) {
 	$runtimeDefaults = @{
 		PDF_PREVIEW_ENABLED = 'false'
 		PRESERVE_FOUNDRY_PROJECT_ASSOCIATION = 'false'; ADDITIONAL_STORAGE_IP_CIDRS = ''
+		FRONTEND_AUTH_MODE = 'basic'
 	}
 	foreach ($name in $runtimeDefaults.Keys) { if (-not $values.ContainsKey($name)) { $values[$name] = $runtimeDefaults[$name] } }
 	foreach ($name in @('PDF_PREVIEW_ENABLED', 'PRESERVE_FOUNDRY_PROJECT_ASSOCIATION')) {
@@ -219,6 +223,10 @@ if ($nonInteractive) {
 	foreach ($cidr in $values.ADDITIONAL_STORAGE_IP_CIDRS.Split(',')) { if ($cidr.Trim()) { $null = Assert-PublicEgressCidr $cidr.Trim() } }
 }
 if ($values.STORAGE_NETWORK_ACCESS -cnotin @('identity', 'restricted')) { throw 'STORAGE_NETWORK_ACCESS must be identity or restricted.' }
+if ($values.ContainsKey('FRONTEND_AUTH_MODE') -and $values.FRONTEND_AUTH_MODE -cnotin @('basic', 'entra')) { throw 'FrontendAuthMode must be basic or entra.' }
+if ($retained.Contains('FRONTEND_AUTH_MODE') -and $retained.FRONTEND_AUTH_MODE -ceq 'entra' -and $values.FRONTEND_AUTH_MODE -cne 'entra') {
+	throw 'This environment uses Entra ID sign-in. Switching it back to Basic authentication is not supported; deploy a new environment instead. No changes were made.'
+}
 if ($values.STORAGE_NETWORK_ACCESS -ceq 'identity') {
 	Write-Warning 'Storage network connectivity is public; Blob data still requires Entra ID/RBAC. Anonymous Blob access and shared-key authentication remain disabled.'
 }
@@ -292,7 +300,8 @@ if ($values.DIAGNOSTICS_ENABLED -ceq 'true') {
 }
 if ($nonInteractive) { $null = Save-ResolvedDeploymentConfig -Config $config -Values $values }
 Write-Host "Target: environment=$EnvironmentName; group=$($values.AZURE_RESOURCE_GROUP); subscription=$($values.AZURE_SUBSCRIPTION_ID); location=$($values.AZURE_LOCATION)"
-Write-Host 'Frontend ingress has no IP restriction; shared Basic authentication is required for application access.'
+if ($values.FRONTEND_AUTH_MODE -ceq 'entra') { Write-Host 'Frontend ingress has no IP restriction; Entra ID sign-in (this tenant) is required for application access.' }
+else { Write-Host 'Frontend ingress has no IP restriction; shared Basic authentication is required for application access.' }
 if ($values.STORAGE_NETWORK_ACCESS -ceq 'restricted') {
 	Write-Host "Storage operator CIDR: $($values.ALLOWED_FRONTEND_IP_CIDR). Upload from this permitted egress network; no public-IP lookup is performed."
 }
@@ -316,20 +325,33 @@ $values.AZURE_TENANT_ID = $operator.TenantId
 $values.AZURE_PRINCIPAL_TYPE = $operator.PrincipalType
 foreach ($name in @('AZURE_RESOURCE_GROUP', 'AZURE_LOCATION', 'AZURE_SUBSCRIPTION_ID')) { $values['RAG_TARGET_' + $name] = $values[$name] }
 foreach ($name in $values.Keys) { Set-AzdValue $EnvironmentName $name ([string]$values[$name]) }
+$entraClientSecret = $null
+if ($values.FRONTEND_AUTH_MODE -ceq 'entra') {
+	# Reruns must reuse this environment's saved registration, never create another.
+	foreach ($name in @('ENTRA_CLIENT_ID', 'ENTRA_TENANT_ID')) {
+		if ($retained.Contains($name) -and -not [string]::IsNullOrWhiteSpace([string]$retained[$name])) { $values[$name] = [string]$retained[$name] }
+	}
+	# Kept in this local only; IDs are saved to azd, the secret never is.
+	$entraClientSecret = Initialize-FrontendEntraApplication -EnvironmentName $EnvironmentName -Values $values
+}
 Write-Host 'Provisioning infrastructure once (azd provision); failures include a masked log and diagnostic tail.'
-Invoke-WithFrontendBasicAuth -Values $values -Secret $deploymentFrontendSecret -Action {
+Invoke-WithFrontendAuth -Values $values -Secret $deploymentFrontendSecret -EntraClientSecret $entraClientSecret -Action {
 	$null = Invoke-Azd -Arguments @('provision', '--environment', $EnvironmentName, '--no-prompt') -Operation 'Provision infrastructure (single invocation)'
 }
 $values = Get-AzdValues $EnvironmentName
 foreach ($name in @('AZURE_RESOURCE_GROUP', 'AZURE_LOCATION', 'AZURE_SUBSCRIPTION_ID')) {
 	if ((Get-RequiredValue $values $name) -ine (Get-RequiredValue $values ('RAG_TARGET_' + $name))) { throw 'Provisioned output changed the pinned target; refusing to upload or deploy.' }
 }
+if ($values.FRONTEND_AUTH_MODE -ceq 'entra') { Set-FrontendEntraRedirectUri -Values $values }
 Write-Host 'Foundry/model and infrastructure are provisioned without AI Search. Storage is retained; PDF upload and search indexing are skipped. Existing Search resources are not deleted.'
 
 Write-Host 'Deploying all apps using azd remote builds (no separate ACR build).'
-Invoke-WithFrontendBasicAuth -Values $values -Secret $deploymentFrontendSecret -Action {
+Invoke-WithFrontendAuth -Values $values -Secret $deploymentFrontendSecret -EntraClientSecret $entraClientSecret -Action {
 	$null = Invoke-Azd -Arguments @('deploy', '--all', '--environment', $EnvironmentName, '--no-prompt') -Operation 'Deploy all applications'
 }
 $values = Get-AzdValues $EnvironmentName
 . (Join-Path $PSScriptRoot 'health-checks.ps1')
 Assert-DeployedApplications $values
+if ($values.FRONTEND_AUTH_MODE -ceq 'entra') {
+	Write-Host "Entra app registration $EnvironmentName-frontend-auth ($($values.ENTRA_CLIENT_ID)) is outside the resource group. Delete it after deleting the group: az ad app delete --id $($values.ENTRA_CLIENT_ID)"
+}

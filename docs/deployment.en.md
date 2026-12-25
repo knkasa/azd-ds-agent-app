@@ -22,15 +22,35 @@ Root deployment forces `PDF_PREVIEW_ENABLED=false` and `DIAGNOSTICS_ENABLED=fals
 
 ### Noninteractive deployment from one configuration file
 
-Use the checked-in, non-secret [config/deploy.json](../config/deploy.json):
+Use the checked-in, non-secret [config/deploy.json](../config/deploy.json). It sets
+`"FrontendAuthMode": "entra"`, so no username/password is used:
 
 ```powershell
-pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/deploy.json -Username '<username>' -Password '<password>'
+pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/deploy.json
+```
+
+In Entra mode the script creates this environment's own Entra app registration
+(`<environment>-frontend-auth`, single tenant, any user in the tenant can sign in)
+and a 6-month client secret, provisions with Container Apps Entra ID authentication
+(only `/health` is anonymous), registers the sign-in callback, deploys and runs
+readiness. The secret stays in process memory; only the app/tenant IDs are saved
+to azd. Your Azure CLI user must be allowed to register applications. The app
+registration is **outside the resource group**: after deleting the group, delete
+it with the printed `az ad app delete --id <ENTRA_CLIENT_ID>` command. See
+[Entra ID mode](basic-auth.en.md#entra-id-mode-instead-of-basic-authentication).
+`-Username`/`-Password` and diagnostics are rejected in Entra mode, and an
+Entra-mode environment is never switched back to Basic.
+
+For the shared Basic login instead, set `"FrontendAuthMode": "basic"` (or omit it)
+and supply credentials:
+
+```powershell
+pwsh -NoProfile -File ./scripts/deploy.ps1 -ConfigFile ./config/config.local.json -Username '<username>' -Password '<password>'
 ```
 
 The shared configuration keeps the approved subscription, region, model name/version, SKU/capacity, naming and approval choices. It now sets `ProvisionPageContainer: false` and `pdfPreviewEnabled: false` and removes CU model settings. True PDF/container settings, nonempty CU model settings (including uppercase aliases), or active legacy PDF/CU CLI arguments are rejected before external preflight. There is no ingestion mode to enable. Page-ingestion dependencies and local PDFs are unnecessary.
 
-For a **new deployment**, supply both credentials together, or prepare the process
+For a **new Basic-mode deployment**, supply both credentials together, or prepare the process
 credential hash beforehand. Replace the password placeholder; use at least 16
 characters, at most 72 UTF-8 bytes and no control characters. The script never
 generates or displays credentials. Omit these parameters to reuse a process hash
@@ -104,7 +124,8 @@ Storage CIDRs), not just generated names. These may be supplied in `-ConfigFile`
 using the template setting names or `searchIndexName`, `searchQueryMode`,
 `semanticRankerEnabled`, `semanticConfiguration`, `semanticScoreThreshold`,
 `maxRetrievedDocuments`, `maxPagesPerDocument`, `pdfPreviewEnabled`,
-`preserveFoundryProjectAssociation`, and `additionalStorageIpCidrs`. Boolean
+`preserveFoundryProjectAssociation`, `additionalStorageIpCidrs` and `frontendAuthMode`
+(`basic` or `entra`, default `basic`). Boolean
 options use JSON booleans. Legacy `-ConfigPath` keeps its existing narrower schema.
 
 `pdfPreviewEnabled` defaults to `false` when omitted; `true` is rejected. `ProvisionPageContainer` must likewise be false/omitted, and CU model settings must be removed or empty. Retained Search/semantic options do not activate Search retrieval or create an index for Benefit Search.

@@ -52,13 +52,24 @@ describe('operator credential generation', () => {
 
 describe('container and Nginx configuration', () => {
   it('protects the entire app except exact health and strips credentials upstream', () => {
-    expect(template).toContain('auth_basic "Knowledge Assistant";');
+    expect(template).toContain('auth_basic "${NGINX_APP_AUTH_REALM}";');
+    expect(hook).toContain('basic) NGINX_APP_AUTH_REALM="Knowledge Assistant" ;;');
     expect(template).toContain('auth_basic_user_file /tmp/nginx-auth/users;');
     expect(template).toMatch(/location = \/health\s*\{\s*auth_basic off;/);
     expect(template.match(/auth_basic off;/g)).toHaveLength(1);
     expect(template).toContain('proxy_set_header Authorization "";');
     expect(template).toContain('error_log /dev/stderr crit;');
     expect(template).toMatch(/auth_basic_user_file[^;]+;\s*access_log off;/);
+  });
+
+  it('requires the Entra principal header in Entra mode on every path except exact health', () => {
+    expect(template).toMatch(/map "\$\{NGINX_FRONTEND_AUTH_MODE\}:\$http_x_ms_client_principal_id" \$frontend_identity_missing \{\s*default 0;\s*"entra:" 1;\s*\}/);
+    const server = template.split('server {')[1];
+    const guard = server.indexOf('if ($frontend_identity_required) {\n        return 401;');
+    expect(guard).toBeGreaterThan(0);
+    expect(server.indexOf('if ($uri = /health) {\n        set $frontend_identity_required 0;')).toBeLessThan(guard);
+    expect(guard).toBeLessThan(server.indexOf('location '));
+    expect(template.match(/set \$frontend_identity_required 0;/g)).toHaveLength(1);
   });
 
   it('isolates the direct diagnostics page and API from ordinary app credentials', () => {
@@ -133,11 +144,16 @@ describe('container and Nginx configuration', () => {
       NGINX_BACKEND_ORIGIN: 'https://backend.internal.example.test',
       NGINX_BACKEND_HOST: 'backend.internal.example.test',
       NGINX_RESOLVER: '10.0.0.10',
+      NGINX_FRONTEND_AUTH_MODE: 'entra',
+      NGINX_APP_AUTH_REALM: 'off',
     };
     const substituted = template.replace(/\$\{(\w+)\}|\$(\w+)/g, (match, braced: string | undefined, bare: string | undefined) => {
       const name = braced ?? bare ?? '';
       return allowed.test(name) && name in env ? env[name as keyof typeof env] : match;
     });
+    expect(substituted).toContain('map "entra:$http_x_ms_client_principal_id" $frontend_identity_missing {');
+    expect(substituted).toContain('auth_basic "off";');
+    expect(substituted).toContain('if ($frontend_identity_required) {');
     expect(substituted).toContain('set $BACKEND_ORIGIN "https://backend.internal.example.test";');
     expect(substituted).toContain('resolver 10.0.0.10 valid=30s ipv6=off;');
     expect(substituted).toContain('proxy_pass $BACKEND_ORIGIN$request_uri;');
@@ -196,18 +212,18 @@ describe('container and Nginx configuration', () => {
 });
 
 describe.skipIf(!existsSync(shell))('POSIX runtime hook execution', () => {
-  function runHook(origin: string, resolvConf = 'nameserver 10.0.0.10\n', authSecret = testAuthSecret, diagnosticsSecret = '', enabled = 'false') {
+  function runHook(origin: string, resolvConf = 'nameserver 10.0.0.10\n', authSecret = testAuthSecret, diagnosticsSecret = '', enabled = 'false', mode?: string) {
     const directory = mkdtempSync(path.join(tmpdir(), 'rag-auth-test-'));
     const authDirectory = path.join(directory, 'auth').replaceAll('\\', '/');
     // Supply resolv.conf via stdin so DNS cases are deterministic and read-only.
     const script = hook.replace('/etc/resolv.conf', '/dev/stdin')
       .replace('auth_directory=/tmp/nginx-auth', `auth_directory='${authDirectory}'`)
-      + '\nprintf "ORIGIN=%s\\nHOST=%s\\nRESOLVER=%s\\nSECRET=%s\\n" "$NGINX_BACKEND_ORIGIN" "$NGINX_BACKEND_HOST" "$NGINX_RESOLVER" "${FRONTEND_BASIC_AUTH_SECRET-unset}"\n';
+      + '\nprintf "ORIGIN=%s\\nHOST=%s\\nRESOLVER=%s\\nSECRET=%s\\nMODE=%s\\nREALM=%s\\n" "$NGINX_BACKEND_ORIGIN" "$NGINX_BACKEND_HOST" "$NGINX_RESOLVER" "${FRONTEND_BASIC_AUTH_SECRET-unset}" "$NGINX_FRONTEND_AUTH_MODE" "$NGINX_APP_AUTH_REALM"\n';
     try {
       const result = spawnSync(shell, ['-c', script], {
         input: resolvConf,
         encoding: 'utf8',
-        env: { ...process.env, BACKEND_ORIGIN: origin, FRONTEND_BASIC_AUTH_SECRET: authSecret, DIAGNOSTICS_BASIC_AUTH_SECRET: diagnosticsSecret, DIAGNOSTICS_ENABLED: enabled, NGINX_BACKEND_HOST: 'ignored-host', NGINX_RESOLVER: 'ignored-value' },
+        env: { ...process.env, BACKEND_ORIGIN: origin, FRONTEND_BASIC_AUTH_SECRET: authSecret, DIAGNOSTICS_BASIC_AUTH_SECRET: diagnosticsSecret, DIAGNOSTICS_ENABLED: enabled, NGINX_BACKEND_HOST: 'ignored-host', NGINX_RESOLVER: 'ignored-value', ...(mode === undefined ? {} : { FRONTEND_AUTH_MODE: mode }) },
       });
       const file = path.join(authDirectory, 'users');
       const diagnosticsFile = path.join(authDirectory, 'diagnostics');
@@ -247,6 +263,39 @@ describe.skipIf(!existsSync(shell))('POSIX runtime hook execution', () => {
 
   it('keeps the diagnostics authentication file empty when disabled', () => {
     expect(runHook('https://backend').diagnosticsFile).toBe('');
+  });
+
+  it('defaults to Basic mode and exports the Basic realm', () => {
+    const result = runHook('https://backend');
+    expect(result.stdout).toContain('MODE=basic\nREALM=Knowledge Assistant\n');
+  });
+
+  it('runs Entra mode without Basic credentials and leaves every Basic user file empty', () => {
+    const result = runHook('https://backend', undefined, '', '', 'false', 'entra');
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('MODE=entra\nREALM=off\n');
+    expect(result.stdout).toContain('SECRET=unset');
+    expect([result.authFile, result.diagnosticsFile, result.assetsFile]).toEqual(['', '', '']);
+  });
+
+  it('ignores and unsets a leftover Basic secret in Entra mode', () => {
+    const result = runHook('https://backend', undefined, testAuthSecret, '', 'false', 'entra');
+    expect(result.status).toBe(0);
+    expect(result.authFile).toBe('');
+    expect(result.stdout).toContain('SECRET=unset');
+    expect(result.stdout + result.stderr).not.toContain(testAuthSecret);
+  });
+
+  it.each([
+    ['diagnostics in Entra mode', 'entra', 'true', 'Diagnostics Basic authentication is not supported'],
+    ['an unknown mode', 'saml', 'false', 'FRONTEND_AUTH_MODE must be basic or entra'],
+  ])('fails closed for %s', (_name, mode, enabled, message) => {
+    const secret = testAuthSecret.replace('test-user:', 'operator:');
+    const result = runHook('https://backend', undefined, '', secret, enabled, mode);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(message);
+    expect(result.authFile).toBeNull();
   });
 
   it.each(['', 'user:plaintext', `bad user:${testAuthSecret.split(':')[1]}`, `${testAuthSecret}\n${testAuthSecret}`, testAuthSecret.replace('$12$', '$04$'), `${testAuthSecret}\r`])('fails closed for malformed credentials %#', (secret) => {
