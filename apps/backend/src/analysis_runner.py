@@ -217,6 +217,9 @@ class PythonRunner:
                 "OMP_NUM_THREADS": "1",
                 "MKL_NUM_THREADS": "1",
                 "NUMEXPR_NUM_THREADS": "1",
+                # joblib/scikit-learn worker processes would each count against the memory limit.
+                "JOBLIB_MULTIPROCESSING": "0",
+                "LOKY_MAX_CPU_COUNT": "1",
                 "PYTHONIOENCODING": "utf-8",
             }
         )
