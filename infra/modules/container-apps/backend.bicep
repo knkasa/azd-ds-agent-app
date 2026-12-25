@@ -85,8 +85,9 @@ resource backend 'Microsoft.App/containerApps@2025-07-01' = {
           image: bootstrap ? 'mcr.microsoft.com/k8se/quickstart:latest' : imageName
           // Never override command/args: the real image must retain its own CMD.
           resources: {
-            cpu: json('0.5')
-            memory: '1Gi'
+            // Four concurrent analyses x 640 MiB worker limit, plus the API process.
+            cpu: json('2.0')
+            memory: '4Gi'
           }
           probes: [for probe in healthProbes(port, bootstrap ? '/' : '/health'): union(probe, probe.type == 'Readiness' && !bootstrap ? {
             httpGet: { port: port, path: '/ready', scheme: 'HTTP' }
