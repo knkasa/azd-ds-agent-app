@@ -213,6 +213,8 @@ const expectedParameters = {
   embeddingDeploymentName: 'EMBEDDING_MODEL_DEPLOYMENT_NAME', embeddingModelCapacity: 'EMBEDDING_MODEL_CAPACITY',
   embeddingDimensions: 'EMBEDDING_DIMENSIONS', allowedFrontendIpCidr: 'ALLOWED_FRONTEND_IP_CIDR',
   frontendBasicAuthSecret: 'FRONTEND_BASIC_AUTH_SECRET',
+  frontendAuthMode: 'FRONTEND_AUTH_MODE', entraClientId: 'ENTRA_CLIENT_ID',
+  entraTenantId: 'ENTRA_TENANT_ID', entraClientSecret: 'ENTRA_CLIENT_SECRET',
   diagnosticsEnabled: 'DIAGNOSTICS_ENABLED',
   diagnosticsBasicAuthSecret: 'DIAGNOSTICS_BASIC_AUTH_SECRET',
   containerMinReplicas: 'CONTAINER_MIN_REPLICAS', containerMaxReplicas: 'CONTAINER_MAX_REPLICAS',
@@ -568,8 +570,8 @@ test('healthy official placeholder on 80; actual deployment ports and probes cha
     assert.match(probes, /healthProbes\(variables\('port'\), if\(variables\('bootstrap'\), '\/', '\/health'\)\)/);
     assert.equal(container.command, undefined);
     assert.equal(container.args, undefined);
-    assert.equal(container.resources.cpu, "[json('0.5')]");
-    assert.equal(container.resources.memory, '1Gi');
+    assert.equal(container.resources.cpu, service === 'backend' ? "[json('2.0')]" : "[json('0.5')]");
+    assert.equal(container.resources.memory, service === 'backend' ? '4Gi' : '1Gi');
     assert.equal(app.identity.type, 'UserAssigned');
     assert.match(app.properties.configuration.registries[0].identity, /userAssignedIdentities/);
     assert.equal(app.properties.configuration.ingress.allowInsecure, false);
@@ -636,7 +638,7 @@ test('backend and bootstrap internal only; authenticated frontend has no IP rest
   assert.equal(frontendTemplate.parameters.frontendBasicAuthSecret.type, 'securestring');
   assert.equal(main().parameters.frontendBasicAuthSecret.type, 'securestring');
   assert.match(frontend.properties.configuration.secrets,
-    /^\[concat\(if\(and\(variables\('bootstrap'\), empty\(parameters\('frontendBasicAuthSecret'\)\)\), createArray\(\), /);
+    /^\[concat\(if\(variables\('entraMode'\), createArray\(.*\), if\(and\(variables\('bootstrap'\), empty\(parameters\('frontendBasicAuthSecret'\)\)\), createArray\(\), /);
   for (const name of ['frontend']) {
     const deployment = resources(rg()).find(item => item.name === name);
     assert.equal(deployment.properties.parameters.frontendBasicAuthSecret.value, "[parameters('frontendBasicAuthSecret')]");
@@ -673,7 +675,7 @@ test('bootstrap preserves secure input for exact retry recovery in root and stan
     assert.ok(frontend.properties.configuration.secrets.includes(
       "if(and(variables('bootstrap'), empty(parameters('frontendBasicAuthSecret'))), createArray(), createArray(createObject('name', 'frontend-basic-auth', 'value', if(not(empty(parameters('frontendBasicAuthSecret'))), parameters('frontendBasicAuthSecret'), fail('FRONTEND_BASIC_AUTH_SECRET is required for application images.')))))"));
     assert.ok(frontend.properties.template.containers[0].env.includes(
-      "if(variables('bootstrap'), createArray(), createArray(createObject('name', 'FRONTEND_BASIC_AUTH_SECRET', 'secretRef', 'frontend-basic-auth')))"));
+      "if(variables('bootstrap'), createArray(), if(variables('entraMode'), createArray(createObject('name', 'FRONTEND_AUTH_MODE', 'value', 'entra')), createArray(createObject('name', 'FRONTEND_BASIC_AUTH_SECRET', 'secretRef', 'frontend-basic-auth'))))"));
     assert.ok(frontend.properties.template.containers[0].env.includes(
       "if(or(variables('bootstrap'), not(parameters('diagnosticsEnabled'))), createArray()"));
   }
@@ -704,13 +706,21 @@ test('azd two Docker services use infrastructure revision modules, remote builds
 test('azd backend reuses the repository-root preview image with CSV, code, requirements and a writable SQLite location', () => {
   const dockerfile = readFileSync(join(root, 'apps/backend/Dockerfile.preview'), 'utf8');
   const ignoreRules = readFileSync(join(root, '.dockerignore'), 'utf8').trim().split(/\r?\n/);
-  for (const source of ['apps/backend/requirements.txt', 'apps/backend/src', 'sample-data/dim_dates.csv', 'sample-data/dim_products.csv', 'sample-data/fact_sales.csv', 'sample-data/powerbi_test_ontology_filled.json']) {
+  for (const source of ['apps/backend/requirements.txt', 'apps/backend/src', 'sample-data/ontology.json']) {
     assert.ok(existsSync(join(root, source)), `${source} is inside the repository-root build context`);
     assert.match(dockerfile, new RegExp(`^COPY(?: --chown=app:app)? ${source.replaceAll('.', '\\.')} `, 'm'));
+  }
+  // Any number of CSVs: every top-level sample-data CSV is sent and copied; the ontology selects tables.
+  assert.match(dockerfile, /^COPY --chown=app:app sample-data\/\*\.csv \.\/data\/$/m);
+  for (const source of ['apps/backend/requirements.txt', 'apps/backend/src', 'sample-data/ontology.json', 'sample-data/*.csv']) {
     const directory = source.slice(0, source.lastIndexOf('/'));
     const inclusion = Math.max(ignoreRules.indexOf(`!${source}`), ignoreRules.indexOf(`!${source}/`));
     assert.ok(inclusion > ignoreRules.indexOf(`${directory}/*`),
       `${source} must be explicitly included after its parent exclusion in .dockerignore`);
+  }
+  const ontology = JSON.parse(readFileSync(join(root, 'sample-data/ontology.json'), 'utf8').replace(/^\uFEFF/, ''));
+  for (const entity of ontology.entities) {
+    assert.ok(existsSync(join(root, 'sample-data', `${entity.source ?? entity.name}.csv`)), `${entity.name} has a CSV`);
   }
   assert.ok(ignoreRules.includes('!sample-data/'), '.dockerignore must include the parent data directory');
   assert.match(dockerfile, /ANALYSIS_DATA_DIR=\/app\/data/);
@@ -907,6 +917,54 @@ test('single non-VNet environment retains the Consumption workload profile', () 
   const environment = resource(template, 'Microsoft.App/managedEnvironments');
   assert.equal(environment.properties.vnetConfiguration, undefined);
   assert.deepEqual(environment.properties.workloadProfiles, [{ name: 'Consumption', workloadProfileType: 'Consumption' }]);
+});
+
+test('Entra mode keeps the portal provider secret, drops Basic login and leaves only /health anonymous', () => {
+  for (const template of [moduleTemplate('frontend'), compiled('modules/container-apps/frontend.bicep')]) {
+    assert.deepEqual(template.parameters.frontendAuthMode.allowedValues, ['basic', 'entra']);
+    assert.equal(template.parameters.frontendAuthMode.defaultValue, 'basic');
+    assert.equal(template.parameters.entraClientSecret.type, 'securestring');
+    assert.doesNotMatch(JSON.stringify(template.outputs ?? {}), /entraClientSecret|ENTRA_CLIENT_SECRET|microsoft-provider-authentication-secret/);
+    assert.equal(template.variables.entraSecretName, 'microsoft-provider-authentication-secret');
+    const app = resource(template, 'Microsoft.App/containerApps');
+    assert.ok(app.properties.configuration.secrets.includes(
+      "if(variables('entraMode'), createArray(createObject('name', variables('entraSecretName'), 'value', if(not(empty(parameters('entraClientSecret'))), parameters('entraClientSecret'), fail('ENTRA_CLIENT_SECRET is required when FRONTEND_AUTH_MODE is entra.'))))"));
+    assert.ok(app.properties.configuration.secrets.includes(
+      "if(variables('entraMode'), fail('Diagnostics Basic authentication is not supported when FRONTEND_AUTH_MODE is entra.')"));
+    const auth = resource(template, 'Microsoft.App/containerApps/authConfigs');
+    assert.equal(auth.condition, "[variables('entraMode')]");
+    assert.equal(auth.name, "[format('{0}/{1}', variables('appName'), 'current')]");
+    assert.deepEqual(auth.properties.platform, { enabled: true });
+    assert.deepEqual(auth.properties.globalValidation, {
+      unauthenticatedClientAction: 'RedirectToLoginPage', redirectToProvider: 'azureactivedirectory', excludedPaths: ['/health'],
+    });
+    assert.equal(auth.properties.login.allowedExternalRedirectUrls.length, 1);
+    assert.match(auth.properties.login.allowedExternalRedirectUrls[0], /^\[format\('https:\/\/\{0\}\.\{1\}', variables\('appName'\), .*defaultDomain\)\]$/);
+    const aad = auth.properties.identityProviders.azureActiveDirectory;
+    assert.equal(aad.registration.clientSecretSettingName, "[variables('entraSecretName')]");
+    assert.equal(aad.registration.clientId, "[variables('validEntraClientId')]");
+    assert.equal(aad.registration.openIdIssuer, "[format('https://sts.windows.net/{0}/v2.0', variables('validEntraTenantId'))]");
+    assert.deepEqual(aad.validation.allowedAudiences, ["[format('api://{0}', variables('validEntraClientId'))]"]);
+    assert.match(template.variables.validEntraClientId, /fail\('ENTRA_CLIENT_ID must be the app registration GUID/);
+    assert.match(template.variables.validEntraTenantId, /fail\('ENTRA_TENANT_ID must be the tenant GUID/);
+  }
+  const deployment = resources(rg()).find(item => item.name === 'frontend');
+  for (const name of ['frontendAuthMode', 'entraClientId', 'entraTenantId', 'entraClientSecret']) {
+    assert.equal(deployment.properties.parameters[name].value, `[parameters('${name}')]`, name);
+  }
+  assert.equal(main().parameters.entraClientSecret.type, 'securestring');
+  const env = { ...serviceEnv, FRONTEND_AUTH_MODE: 'entra', ENTRA_CLIENT_ID: '11111111-2222-3333-4444-555555555555',
+    ENTRA_TENANT_ID: '66666666-7777-8888-9999-000000000000', ENTRA_CLIENT_SECRET: 'fixture-only' };
+  const result = JSON.parse(execFileSync(bicep, ['build-params', join(infra, 'modules/container-apps/frontend.bicepparam'), '--stdout'], {
+    encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env,
+  }));
+  const parameters = JSON.parse(result.parametersJson).parameters;
+  assert.deepEqual([parameters.frontendAuthMode.value, parameters.entraClientId.value, parameters.entraTenantId.value, parameters.entraClientSecret.value],
+    ['entra', env.ENTRA_CLIENT_ID, env.ENTRA_TENANT_ID, 'fixture-only']);
+  const basic = JSON.parse(JSON.parse(execFileSync(bicep, ['build-params', join(infra, 'modules/container-apps/frontend.bicepparam'), '--stdout'], {
+    encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: serviceEnv,
+  })).parametersJson).parameters;
+  assert.equal(basic.frontendAuthMode.value, 'basic');
 });
 
 test('frontend revision parameters need no CIDRs and ignore retained legacy IP settings', () => {
