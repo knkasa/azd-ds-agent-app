@@ -602,11 +602,12 @@ async def test_deadline_includes_generation_and_queueing(catalog, tmp_path):
     started = monotonic()
     names = [f"job-{index}" for index in range(MAX_RUNNING_JOBS + 1)]
     submitted = [jobs.start(name, owner) for name in names]
+    await asyncio.sleep(0.05)
+    # Four jobs generate in parallel while the fifth is still queued.
+    assert sorted(generator.calls) == names[:MAX_RUNNING_JOBS]
     await asyncio.gather(*list(jobs.tasks.values()))
     assert monotonic() - started < 0.4
     assert {jobs.get(job.id, owner).status for job in submitted} == {"timed_out"}
-    # Four jobs generate in parallel; the fifth times out while still queued.
-    assert sorted(generator.calls) == names[:MAX_RUNNING_JOBS]
 
 
 @pytest.mark.anyio
@@ -633,6 +634,25 @@ async def test_cancel_before_job_starts(catalog, tmp_path):
     cancelled = await jobs.cancel(job.id, owner)
     assert cancelled.status == "cancelled"
     assert not jobs.generator.calls
+
+
+PARALLEL_CODE = """
+from sklearn.utils.parallel import Parallel, delayed
+calls = []
+def mark(value):
+    calls.append(value)
+    return value
+Parallel(n_jobs=4)(delayed(mark)(value) for value in range(8))
+emit_result(metrics={"in_process_calls": len(calls)})
+"""
+
+
+@pytest.mark.anyio
+async def test_joblib_runs_in_process_so_memory_limit_covers_all_work(catalog, tmp_path):
+    result = await PythonRunner(catalog, 640).run(
+        PARALLEL_CODE, tmp_path / "attempt", monotonic() + 60
+    )
+    assert result.metrics["in_process_calls"] == 8
 
 
 @pytest.mark.anyio
