@@ -5,7 +5,7 @@
 ## Current default: Data Science Assistant
 
 The default frontend and [preview backend](apps/backend/src/preview.py) now analyze the
-three sales CSVs described by [the ontology](sample-data/powerbi_test_ontology_filled.json).
+CSVs listed in [the ontology](sample-data/ontology.json) (the bundled sample is three sales CSVs).
 The original service-search and PDF/Search implementations remain separate legacy code.
 No Azure deployment or live model inference was performed for this application change.
 
@@ -20,7 +20,7 @@ No Azure deployment or live model inference was performed for this application c
   cancellation, the deadline, or the same error recurring three times. Missing libraries are
   reported to the user/model; **runtime installation is disabled**.
 - **Preinstalled:** NumPy, Pandas, SciPy, scikit-learn, statsmodels, Matplotlib, Seaborn, Plotly,
-  LightGBM, SHAP, bnlearn, DoWhy and NetworkX.
+  LightGBM, SHAP, bnlearn, DoWhy, NetworkX and Polars (with pyarrow for pandas conversion).
   [Pinned requirements](apps/backend/requirements.txt) also include process monitoring.
   Plotly returns interactive figure JSON; Matplotlib/Seaborn return PNG. Kaleido/Chrome are not required.
 - **Jobs:** `POST /api/analysis/jobs` with `{"question":"Analyze the sales trend"}` returns HTTP 202.
@@ -28,7 +28,7 @@ No Azure deployment or live model inference was performed for this application c
   cancels execution. Charts use `/api/analysis/jobs/{id}/artifacts/{filename}`.
   Every request requires a random UUIDv4 `X-Analysis-Session` capability, kept private by the UI.
   The shared Basic login and server-only HTTPS backend proxy remain in place.
-- **Bounds:** one active job and up to four outstanding jobs; 640 MiB monitored Python memory;
+- **Bounds:** four concurrent jobs and up to ten outstanding jobs (backend 2 vCPU / 4 GiB); 640 MiB monitored Python memory per job;
   128 KiB stdout/stderr; 100,000 SQL rows and 30 seconds per query; previews of 100 table rows;
   at most five charts and 2 MiB per output file. Nonempty structured outputs are required;
   exit code zero alone is not success.
@@ -128,9 +128,32 @@ Readiness checks SQLite health, Foundry/model settings, the MI client ID and HTT
 
 The [dedicated preview routes (Japanese)](docs/service-search-deployment.md) remain separate CLIs/workflows and do not create Foundry, models or Search. Continuing an existing preview requires externally connected Foundry settings and MI permissions.
 
-### Synthetic sales-ontology CSVs
+### Replacing the analysis data (any CSVs and ontology)
 
-[powerbi_test_ontology_filled.json](sample-data/powerbi_test_ontology_filled.json) defines a separate sample sales dataset:
+Replace [ontology.json](sample-data/ontology.json) (fixed file name) and the CSVs it lists in `sample-data/`;
+any number of tables works without code changes.
+
+- **Tables:** each `entities` item is one table loaded from `sample-data/<source>.csv` (`source` defaults to `name`).
+  CSVs not listed in the ontology are ignored; a listed CSV that is missing fails.
+- **Names:** table names, column names and `source` use ASCII letters, digits and `_`, start with a letter,
+  are at most 64 characters, are unique case-insensitively and do not start with `sqlite_`.
+- **CSV:** UTF-8 (BOM allowed) with a header row containing exactly the ontology `properties` (any order).
+- **Types** (`type`): `Integer` (64-bit), `Decimal` (finite number), `String`, `Date` (`YYYY-MM-DD`) and
+  `DateTime` (naive `YYYY-MM-DDTHH:MM[:SS[.ffffff]]`, space allowed instead of `T`; `Z` or offsets such as `+09:00` are rejected).
+  DateTime values are normalized to `YYYY-MM-DDTHH:MM:SS[.ffffff]` TEXT. Empty cells are NULL.
+- **Constraints** (`constraints`): `PRIMARY_KEY` (composite when on several columns), `NOT_NULL` (or `"required": true`),
+  `"unique": true`, `MIN:n`/`MAX:n`/`RANGE:a-b` (numeric columns only) and `FOREIGN_KEY:table.column`.
+  A foreign key must target its table's only primary-key column or a `unique` column of the same type, and every value must exist.
+  Other constraint strings are not enforced; they are passed to the model as context only.
+- **Optional:** `description`, `aggregation`, `relationships`, `measures` (DAX removed) and `businessRules` become model context.
+
+Before changing Azure, `deploy.ps1` runs the same load as backend startup into a temporary database and stops with the file, line and column on error.
+Locally, run `python -m src.analysis_data ../../sample-data` from `apps/backend`.
+Loading happens at backend startup (within the ~50-second startup probe), so about one million total rows is the practical limit with the current configuration (loading is single-threaded).
+
+### Bundled sample: synthetic sales-ontology CSVs
+
+[ontology.json](sample-data/ontology.json) defines a separate sample sales dataset:
 
 | CSV | Data rows | Columns |
 | --- | ---: | --- |
@@ -143,11 +166,8 @@ Dates cover every day of 2025 and 2026, including simulated future dates; `Month
 Products use Japanese sample names and the categories 家電, 食品 and 衣料. Monetary values are JPY with two decimal places.
 Sales reference valid dates/products and satisfy `TotalRevenue = Quantity × Price`; 40 zero-quantity sales have zero revenue.
 Demand has simulated seasonality, product-popularity differences and a higher 2026 sampling weight for analysis experiments.
-CSV files are UTF-8 without a BOM, with headers in ontology order. DAX measures are calculations, not additional CSV columns.
-
-These sales CSVs now supply the default analysis application. The previous `services.csv` sample has been removed.
-The current loader/MCP tools accept only the services schema, and the Docker build includes only that CSV.
-The sales tables are not yet imported, deployed, exposed through MCP or connected to frontend analytics.
+CSV files are UTF-8 without a BOM. DAX measures are calculations, not additional CSV columns.
+The previous `services.csv` sample has been removed (the legacy service-search loader/MCP uses a separate schema).
 
 ## Legacy PDF RAG documentation below
 
