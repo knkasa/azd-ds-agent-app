@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.analysis_agent import AnalysisGenerator, AnalysisSummary
-from src.analysis_data import REPOSITORY, AnalysisCatalog
+from src.analysis_data import REPOSITORY, AnalysisCatalog, validate
 from src.analysis_jobs import AnalysisJobs
 from src.analysis_models import AnalysisError, AnalysisPlan, AnalysisResult, AnalysisTable
 from src.analysis_runner import AnalysisAttemptError, PythonRunner, validate_result
@@ -96,6 +96,18 @@ emit_result(metrics={'additivity_error':float(np.max(np.abs(reconstructed-predic
                      'explained_rows':len(sample),'prediction_mean':float(predictions.mean())},
             tables=[make_table(importance,'Prediction explanations')],
             notes=['Synthetic diagnostic model. SHAP does not establish causation.'])
+'''
+
+POLARS_CODE = '''
+import polars as pl
+sales = pl.from_pandas(read_sql("""
+SELECT p.Category,s.TotalRevenue AS Revenue
+FROM fact_sales s JOIN dim_products p ON s.ProductID=p.ProductID
+"""))
+by_category = (sales.group_by('Category').agg(pl.col('Revenue').sum().alias('売上'))
+               .sort('Category').rename({'Category':'カテゴリ'}))
+emit_result(metrics={'revenue':float(by_category['売上'].sum())},
+            tables=[make_table(by_category.to_pandas(),'カテゴリ別売上')])
 '''
 
 CAUSAL_DATA_CODE = '''
@@ -271,6 +283,150 @@ def test_catalog_rejects_broken_foreign_key(tmp_path):
         AnalysisCatalog(str(source), str(tmp_path / "invalid.db"))
     assert caught.value.code == "analysis_data_unavailable"
     assert isinstance(caught.value.__cause__, sqlite3.IntegrityError)
+    assert "fact_sales" in str(caught.value.__cause__)
+    assert "dim_products" in str(caught.value.__cause__)
+
+
+def column(name, kind, *constraints):
+    return {"name": name, "type": kind, "constraints": list(constraints)}
+
+
+def write_dataset(directory, entities, files):
+    directory.mkdir()
+    (directory / "ontology.json").write_text(json.dumps({"entities": entities}), encoding="utf-8")
+    for name, text in files.items():
+        (directory / name).write_text(text, encoding="utf-8")
+    return directory
+
+
+GENERIC_ENTITIES = [
+    {
+        "name": "customers",
+        "properties": [
+            column("CustomerID", "Integer", "PRIMARY_KEY"),
+            column("JoinedAt", "DateTime", "NOT_NULL"),
+        ],
+    },
+    {
+        "name": "orders",
+        "source": "order_export",
+        "properties": [
+            column("OrderID", "Integer", "PRIMARY_KEY"),
+            column("CustomerID", "Integer", "FOREIGN_KEY:customers.CustomerID"),
+            column("OrderedAt", "DateTime"),
+        ],
+    },
+    {
+        "name": "order_lines",
+        "properties": [
+            column("OrderID", "Integer", "PRIMARY_KEY", "FOREIGN_KEY:orders.OrderID"),
+            column("LineNo", "Integer", "PRIMARY_KEY", "RANGE:1-99"),
+            column("Amount", "Decimal", "MIN:-10.5"),
+        ],
+    },
+]
+GENERIC_FILES = {
+    "customers.csv": "JoinedAt,CustomerID\n2025-01-02 03:04,1\n2025-01-02T03:04:05.5,2\n",
+    "order_export.csv": "OrderID,CustomerID,OrderedAt\n10,1,2025-02-01T00:00:00\n11,2,\n",
+    "order_lines.csv": "OrderID,LineNo,Amount\n10,1,1.25\n10,2,-10.5\n11,1,3e2\n",
+    "unrelated.csv": "not,in,ontology\n1,2,3\n",
+}
+
+
+def test_catalog_loads_any_number_of_tables_with_datetime(tmp_path):
+    source = write_dataset(tmp_path / "generic", GENERIC_ENTITIES, GENERIC_FILES)
+    catalog = AnalysisCatalog(str(source), str(tmp_path / "generic.db"))
+    assert catalog.table_names == ("customers", "orders", "order_lines")
+    assert [table["row_count"] for table in catalog.context["tables"]] == [2, 2, 3]
+    assert catalog.context["tables"][2]["primary_key"] == ["OrderID", "LineNo"]
+    assert "DateTime" in catalog.context["type_storage"]
+    assert "synthetic" not in json.dumps(catalog.context)
+    with closing(sqlite3.connect(catalog.database_path)) as connection:
+        assert connection.execute(
+            "SELECT JoinedAt FROM customers ORDER BY CustomerID"
+        ).fetchall() == [("2025-01-02T03:04:00",), ("2025-01-02T03:04:05.500000",)]
+        assert connection.execute("SELECT OrderedAt FROM orders WHERE OrderID=11").fetchone() == (
+            None,
+        )
+        assert connection.execute("SELECT SUM(Amount) FROM order_lines").fetchone()[0] == 290.75
+    single = write_dataset(
+        tmp_path / "single", GENERIC_ENTITIES[:1], {"customers.csv": GENERIC_FILES["customers.csv"]}
+    )
+    assert AnalysisCatalog(str(single), str(tmp_path / "single.db")).table_names == ("customers",)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"customers.csv": "CustomerID,JoinedAt\n1,2025-01-02T03:04:05+09:00\n"}, "naive ISO"),
+        ({"customers.csv": "CustomerID,JoinedAt\n1,2025-01-02T03:04:05Z\n"}, "line 2"),
+        ({"customers.csv": "CustomerID,JoinedAt\n1,2025-01-02\n"}, "JoinedAt must be"),
+        ({"customers.csv": "CustomerID,JoinedAt\n1,\n"}, "missing required value"),
+        ({"customers.csv": "CustomerID,Joined\n1,2025-01-02T03:04\n"}, "missing=['JoinedAt']"),
+        ({"order_lines.csv": "OrderID,LineNo,Amount\n10,1,-11\n"}, "CHECK constraint"),
+        ({"order_lines.csv": "OrderID,LineNo,Amount\n10,1,1\n10,1,2\n"}, "UNIQUE constraint"),
+        ({"order_export.csv": None}, "order_export.csv for table orders was not found"),
+    ],
+)
+def test_catalog_rejects_invalid_generic_data(tmp_path, change, message):
+    files = {name: text for name, text in {**GENERIC_FILES, **change}.items() if text is not None}
+    source = write_dataset(tmp_path / "invalid", GENERIC_ENTITIES, files)
+    with pytest.raises(BackendError) as caught:
+        AnalysisCatalog(str(source), str(tmp_path / "invalid.db"))
+    assert caught.value.code == "analysis_data_unavailable"
+    assert message in str(caught.value.__cause__)
+
+
+@pytest.mark.parametrize(
+    ("properties", "message"),
+    [
+        ([column("ID", "Boolean")], "Unsupported type 'Boolean'"),
+        ([column("ID", "Integer"), column("id", "String")], "Duplicate column name"),
+        ([column("ID", "String", "MIN:0")], "MIN needs an Integer or Decimal column"),
+        ([column("ID", "Integer", "FOREIGN_KEY:missing.ID")], "not defined in the ontology"),
+        ([column("Bad-Name", "String")], "Invalid column name"),
+    ],
+)
+def test_catalog_rejects_invalid_ontology(tmp_path, properties, message):
+    source = write_dataset(
+        tmp_path / "schema", [{"name": "items", "properties": properties}], {"items.csv": "ID\n"}
+    )
+    with pytest.raises(BackendError) as caught:
+        AnalysisCatalog(str(source), str(tmp_path / "schema.db"))
+    assert message in str(caught.value.__cause__)
+
+
+def test_catalog_rejects_foreign_key_to_non_key_and_mismatched_type(tmp_path):
+    entities = json.loads(json.dumps(GENERIC_ENTITIES))
+    entities[1]["properties"][1]["constraints"] = ["FOREIGN_KEY:customers.JoinedAt"]
+    source = write_dataset(tmp_path / "non-key", entities, GENERIC_FILES)
+    with pytest.raises(BackendError) as caught:
+        AnalysisCatalog(str(source), str(tmp_path / "non-key.db"))
+    assert "only PRIMARY_KEY column or marked unique" in str(caught.value.__cause__)
+    entities[0]["properties"][1]["unique"] = True
+    source = write_dataset(tmp_path / "mismatch", entities, GENERIC_FILES)
+    with pytest.raises(BackendError) as caught:
+        AnalysisCatalog(str(source), str(tmp_path / "mismatch.db"))
+    assert "must have the same type" in str(caught.value.__cause__)
+
+
+def test_catalog_rejects_non_utf8_csv(tmp_path):
+    source = write_dataset(tmp_path / "encoding", GENERIC_ENTITIES, GENERIC_FILES)
+    text = "CustomerID,JoinedAt\n1,2025-01-02 03:04\n# 日本\n"
+    (source / "customers.csv").write_bytes(text.encode("cp932"))
+    with pytest.raises(BackendError) as caught:
+        AnalysisCatalog(str(source), str(tmp_path / "encoding.db"))
+    assert "customers.csv is not valid UTF-8" in str(caught.value.__cause__)
+
+
+def test_validate_reports_summary_and_reason(tmp_path, capsys):
+    source = write_dataset(tmp_path / "valid", GENERIC_ENTITIES, GENERIC_FILES)
+    assert validate(str(source)) == 0
+    assert "order_lines: 3 rows, 3 columns" in capsys.readouterr().out
+    (source / "customers.csv").write_text("CustomerID,JoinedAt\n1,bad\n", encoding="utf-8")
+    assert validate(str(source)) == 1
+    error = capsys.readouterr().err
+    assert "customers.csv line 2: column JoinedAt must be a naive ISO datetime" in error
 
 
 @pytest.mark.anyio
@@ -301,6 +457,16 @@ async def test_python_lightgbm_and_shap_predictions(catalog, tmp_path):
     assert result.metrics["prediction_mean"] > 0
     assert result.tables[0].total_rows == 2
     assert sum(row[1] for row in result.tables[0].rows) > 0
+
+
+@pytest.mark.anyio
+async def test_python_polars_with_pandas_interop(catalog, tmp_path):
+    result = await PythonRunner(catalog, 640).run(
+        POLARS_CODE, tmp_path / "attempt", monotonic() + 90
+    )
+    assert result.metrics["revenue"] == 281271950
+    assert result.tables[0].columns == ["カテゴリ", "売上"]
+    assert sorted(row[0] for row in result.tables[0].rows) == ["家電", "衣料", "食品"]
 
 
 @pytest.mark.anyio
@@ -353,6 +519,29 @@ def test_result_rejects_artifact_traversal(tmp_path):
         validate_result(tmp_path)
     assert caught.value.detail.code == "analysis_invalid_result"
 
+
+@pytest.mark.parametrize(
+    ("trace", "allowed"),
+    [
+        ({"type": "heatmap", "z": [[1.0, 0.5], [0.5, 1.0]]}, True),
+        ({"type": "histogram2d", "x": [1, 2], "y": [3, 4]}, True),
+        ({"type": "densitymap", "lat": [35.0], "lon": [139.0]}, False),
+        ({"type": "choropleth", "locations": ["JPN"], "z": [1]}, False),
+        ({"type": "scattergeo", "lat": [35.0], "lon": [139.0]}, False),
+    ],
+)
+def test_result_allows_heatmaps_but_rejects_external_map_traces(tmp_path, trace, allowed):
+    (tmp_path / "chart-1.plotly.json").write_text(json.dumps({"data": [trace], "layout": {}}))
+    (tmp_path / "result.json").write_text(
+        json.dumps(
+            {"charts": [{"title": "chart", "kind": "plotly", "filename": "chart-1.plotly.json"}]}
+        )
+    )
+    if allowed:
+        assert validate_result(tmp_path).charts[0].filename == "chart-1.plotly.json"
+    else:
+        with pytest.raises(AnalysisAttemptError, match="external map resources"):
+            validate_result(tmp_path)
 
 @pytest.mark.anyio
 async def test_jobs_repair_using_immutable_question_and_retain_private_artifacts(catalog, tmp_path):
