@@ -1,4 +1,4 @@
-﻿# Architecture
+# Architecture
 
 [日本語](architecture.md) | English
 
@@ -250,7 +250,7 @@ composes six module areas:
 | Search | System identity, Basic default, one replica/partition, RBAC-only access, public endpoint. Semantic ranking is enabled by default with the free semantic billing option. |
 | Storage | Standard LRS account and private source container, shared keys/public blobs disabled, TLS 1.2 minimum, identity-based public connectivity by default, optional firewall, seven-day blob soft delete. |
 | Container registry | Basic ACR, admin account disabled, ARM-audience authentication enabled, scoped `AcrPull` grants. |
-| Container Apps | One Consumption environment, two user-assigned identities, internal backend and externally accessible frontend with shared Basic authentication and no IP restriction; bootstrap frontend is internal-only. Single-revision mode. Each app has 0.5 CPU / 1 GiB. |
+| Container Apps | One Consumption environment, two user-assigned identities, internal backend and externally accessible frontend with shared Basic authentication and no IP restriction; bootstrap frontend is internal-only. Single-revision mode. The backend has 2 CPU / 4 GiB (four concurrent analyses); the frontend has 0.5 CPU / 1 GiB. |
 | Monitoring | Log Analytics, 30-day retention and 1 GB/day ingestion cap; not a spending guarantee. The platform workspace key is resolved inside ARM, never an app setting/output. |
 
 Names share a deterministic token derived from subscription, resource group, and
