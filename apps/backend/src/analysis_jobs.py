@@ -18,6 +18,9 @@ from .logging_config import log_event
 from .settings import Settings
 
 TERMINAL = {"completed", "failed", "timed_out", "cancelled"}
+# Each running job's subprocess may use ANALYSIS_MEMORY_MB; size the container to match.
+MAX_RUNNING_JOBS = 4
+MAX_OUTSTANDING_JOBS = 10
 
 
 class AnalysisProvider(Protocol):
@@ -38,7 +41,7 @@ class AnalysisJobs:
         self.root.mkdir(parents=True, exist_ok=True)
         self.database = self.root / "jobs.sqlite3"
         self.runner = PythonRunner(catalog, settings.analysis_memory_mb)
-        self.slot = asyncio.Semaphore(1)
+        self.slot = asyncio.Semaphore(MAX_RUNNING_JOBS)
         self.tasks: dict[str, asyncio.Task] = {}
         self.started: dict[str, float] = {}
         with closing(sqlite3.connect(self.database)) as connection, connection:
@@ -116,7 +119,7 @@ class AnalysisJobs:
         return job
 
     def start(self, question: str, owner: str) -> AnalysisJob:
-        if len(self.tasks) >= 4:
+        if len(self.tasks) >= MAX_OUTSTANDING_JOBS:
             raise BackendError(429, "analysis_busy", "The analysis queue is full. Try again later.")
         self._prune()
         job = AnalysisJob(
