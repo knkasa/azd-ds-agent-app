@@ -19,9 +19,23 @@ from .analysis_data import AnalysisCatalog
 from .analysis_models import AnalysisError, AnalysisResult
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
+# Exact trace types: substring checks would also reject heatmap/densityheatmap.
+EXTERNAL_MAP_TRACES = frozenset(
+    {
+        "scattergeo",
+        "choropleth",
+        "scattermap",
+        "choroplethmap",
+        "densitymap",
+        "scattermapbox",
+        "choroplethmapbox",
+        "densitymapbox",
+    }
+)
 ALLOWED_IMPORTS = {
     "numpy",
     "pandas",
+    "polars",
     "scipy",
     "sklearn",
     "statsmodels",
@@ -155,7 +169,7 @@ def validate_result(workspace: Path) -> AnalysisResult:
                 if not isinstance(figure, dict) or not figure.get("data"):
                     raise ValueError("The Plotly figure must contain data")
                 for trace in figure["data"]:
-                    if any(word in trace.get("type", "") for word in ("map", "geo")):
+                    if trace.get("type") in EXTERNAL_MAP_TRACES:
                         raise ValueError(
                             "Charts requiring external map resources are not supported"
                         )
